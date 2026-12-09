@@ -1,0 +1,79 @@
+"""Tests for the ``tbench`` command line."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from targetbench import cli
+from targetbench.data.snapshot import Manifest, ManifestEntry
+from targetbench.questions import read_questions
+from tests import synthetic
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A data dir whose raw/ is the synthetic snapshot."""
+    (tmp_path / "raw").symlink_to(raw_root, target_is_directory=True)
+    monkeypatch.setenv("TBENCH_DATA_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture
+def config_file(tmp_path: Path) -> Path:
+    path = tmp_path / "snapshot.yaml"
+    path.write_text(yaml.safe_dump(synthetic.config().model_dump()))
+    return path
+
+
+def test_build_store_and_questions(data_dir: Path, config_file: Path) -> None:
+    result = runner.invoke(cli.app, ["build-store", "--config", str(config_file)])
+    assert result.exit_code == 0, result.output
+    assert (data_dir / "targetbench.duckdb").exists()
+    out = data_dir / "questions" / "dev.jsonl"
+    result = runner.invoke(
+        cli.app, ["questions", "--n", "6", "--seed", "1", "--out", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "6 questions" in result.output
+    assert len(read_questions(out)) == 6
+
+
+def test_fetch_reports_manifest(
+    monkeypatch: pytest.MonkeyPatch, config_file: Path
+) -> None:
+    calls: dict[str, object] = {}
+
+    def fake_fetch(config: object, raw: Path, datasets: object = None) -> Manifest:
+        calls["datasets"] = datasets
+        entry = ManifestEntry(
+            dataset="target",
+            path="p",
+            url="u",
+            bytes=2_000_000,
+            sha256="0",
+            release="test",
+            fetched_at="now",
+        )
+        return Manifest(source="opentargets", release="test", files={"p": entry})
+
+    monkeypatch.setattr(cli, "fetch_snapshot", fake_fetch)
+    result = runner.invoke(
+        cli.app, ["fetch", "--config", str(config_file), "-d", "target"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "1 files, 2.0 MB, release test" in result.output
+    assert calls["datasets"] == ["target"]
+
+
+def test_serve_runs_stdio(monkeypatch: pytest.MonkeyPatch, store_path: Path) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "mcp.server.fastmcp.FastMCP.run", lambda self, transport: seen.append(transport)
+    )
+    result = runner.invoke(cli.app, ["serve", "--store", str(store_path)])
+    assert result.exit_code == 0, result.output
+    assert seen == ["stdio"]

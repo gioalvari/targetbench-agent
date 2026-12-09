@@ -1,0 +1,16 @@
+# Frozen data snapshot used by the store, the MCP tools and the question
+# generator. Changing the release invalidates every generated question.
+source: opentargets
+release: "26.12"
+base_url: https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/
+# Refuse to download a dataset larger than this (bytes, from the index sizes).
+max_dataset_bytes: 1500000000
+datasets:
+  - target
+  - target_tractability
+  - disease
+  - association_overall_direct
+  - association_by_datatype_direct
+  - drug_mechanism_of_action
+  - drug_molecule
+  - target_essentiality
