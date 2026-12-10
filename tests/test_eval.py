@@ -181,8 +181,8 @@ def test_conditions_registry(tmp_path: Path) -> None:
     assert ev.get_condition("llm_only").settings() == {}
     with pytest.raises(FileNotFoundError, match="build-index"):
         ev.get_condition("rag", index_dir=tmp_path)
-    with pytest.raises(NotImplementedError, match="S6"):
-        ev.get_condition("agent")
+    with pytest.raises(FileNotFoundError, match="build-store"):
+        ev.get_condition("agent", store_path=tmp_path / "none.duckdb")
     with pytest.raises(ValueError, match="Unknown condition"):
         ev.get_condition("oracle")
 
@@ -259,8 +259,15 @@ def test_run_eval_guards(tmp_path: Path) -> None:
             runs_dir=tmp_path,
             client=client,
         )
-    with pytest.raises(NotImplementedError):
-        ev.run_eval(CONFIG, "agent", "dev", runs_dir=tmp_path, client=client)
+    with pytest.raises(FileNotFoundError):
+        ev.run_eval(
+            CONFIG,
+            "agent",
+            "dev",
+            runs_dir=tmp_path,
+            client=client,
+            condition_options={"store_path": tmp_path / "none.duckdb"},
+        )
     assert not list(tmp_path.iterdir())
 
 

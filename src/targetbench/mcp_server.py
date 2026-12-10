@@ -10,6 +10,7 @@ Each tool returns a pydantic model (structured output) carrying the snapshot
 """
 
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -17,6 +18,7 @@ from mcp.types import ToolAnnotations
 from targetbench.tools import TargetBenchTools
 
 SERVER_NAME = "targetbench"
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 TOOL_NAMES = (
     "search_target",
@@ -45,13 +47,17 @@ INSTRUCTIONS = (
 )
 
 
-def build_server(tools: TargetBenchTools | Path) -> FastMCP:
+def build_server(
+    tools: TargetBenchTools | Path, log_level: LogLevel = "INFO"
+) -> FastMCP:
     """Create the MCP server bound to one store.
 
     Parameters
     ----------
     tools : TargetBenchTools or Path
         Tool instance, or path of the DuckDB store to open.
+    log_level : str, default "INFO"
+        FastMCP log level (stderr).
 
     Returns
     -------
@@ -60,7 +66,9 @@ def build_server(tools: TargetBenchTools | Path) -> FastMCP:
     """
     impl = tools if isinstance(tools, TargetBenchTools) else TargetBenchTools(tools)
     server = FastMCP(
-        SERVER_NAME, instructions=INSTRUCTIONS.format(release=impl.release)
+        SERVER_NAME,
+        instructions=INSTRUCTIONS.format(release=impl.release),
+        log_level=log_level,
     )
     for name in TOOL_NAMES:
         method = getattr(impl, name)

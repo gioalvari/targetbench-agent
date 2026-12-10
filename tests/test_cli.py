@@ -126,3 +126,8 @@ def test_serve_runs_stdio(monkeypatch: pytest.MonkeyPatch, store_path: Path) -> 
     result = runner.invoke(cli.app, ["serve", "--store", str(store_path)])
     assert result.exit_code == 0, result.output
     assert seen == ["stdio"]
+    args = ["serve", "--store", str(store_path), "--log-level", "warning"]
+    assert runner.invoke(cli.app, args).exit_code == 0
+    args[-1] = "loud"
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 2 and "unknown log level" in result.output

@@ -1,7 +1,7 @@
 """Command line interface (``tbench``)."""
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import typer
 
@@ -176,11 +176,24 @@ def verify_questions_command(
 
 
 @app.command()
-def serve(store: Path | None = STORE_OPTION) -> None:
+def serve(
+    store: Path | None = STORE_OPTION,
+    log_level: str = typer.Option(
+        "INFO", "--log-level", help="DEBUG, INFO, WARNING, ERROR or CRITICAL."
+    ),
+) -> None:
     """Run the MCP server on stdio."""
-    from targetbench.mcp_server import build_server
+    from typing import get_args
 
-    build_server(store or default_store_path()).run("stdio")
+    from targetbench.mcp_server import LogLevel, build_server
+
+    level = log_level.upper()
+    if level not in get_args(LogLevel):
+        typer.echo(f"Error: unknown log level {log_level!r}", err=True)
+        raise typer.Exit(code=2)
+    build_server(store or default_store_path(), log_level=cast(LogLevel, level)).run(
+        "stdio"
+    )
 
 
 RAG_DIR_OPTION = typer.Option(
@@ -290,6 +303,12 @@ def run(
     ),
     runs_dir: Path = typer.Option(Path("runs"), "--runs-dir"),
     rag_dir: Path | None = RAG_DIR_OPTION,
+    store: Path | None = STORE_OPTION,
+    agent_transport: str = typer.Option(
+        "mcp",
+        "--agent-transport",
+        help="agent tools over MCP stdio (tbench serve) or in-process.",
+    ),
 ) -> None:
     """Evaluate one model and condition on a split (resumable)."""
     from targetbench.benchmark import FrozenSplitError
@@ -309,13 +328,13 @@ def run(
             limit=limit,
             run_id=run_id,
             runs_dir=runs_dir,
-            condition_options={"index_dir": rag_dir}
-            if condition == "rag" and rag_dir
-            else None,
+            condition_options=_condition_options(
+                condition, rag_dir, store, agent_transport
+            ),
         )
     except (
         FrozenSplitError,
-        NotImplementedError,
+        RuntimeError,
         ValueError,
         LLMError,
         FileNotFoundError,
@@ -323,6 +342,17 @@ def run(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(str(run_dir))
+
+
+def _condition_options(
+    condition: str, rag_dir: Path | None, store: Path | None, transport: str
+) -> dict[str, object] | None:
+    """Keyword arguments of the condition built by ``tbench run``."""
+    if condition == "rag" and rag_dir:
+        return {"index_dir": rag_dir}
+    if condition == "agent":
+        return {"store_path": store, "transport": transport}
+    return None
 
 
 @app.command()
