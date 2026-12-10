@@ -6,7 +6,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from targetbench import cli
+from targetbench import cli, provenance
 from targetbench.benchmark import read_manifest
 from targetbench.data.snapshot import Manifest, ManifestEntry
 from targetbench.questions import read_questions
@@ -87,8 +87,8 @@ def test_git_state_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*args: object, **kwargs: object) -> None:
         raise OSError("no git")
 
-    monkeypatch.setattr(cli.subprocess, "run", boom)
-    assert cli._git_state() == ("unknown", True)
+    monkeypatch.setattr(provenance.subprocess, "run", boom)
+    assert provenance.git_state() == ("unknown", True)
 
 
 def test_fetch_reports_manifest(

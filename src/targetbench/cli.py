@@ -1,6 +1,5 @@
 """Command line interface (``tbench``)."""
 
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,6 +8,7 @@ import typer
 from targetbench.data.snapshot import fetch_snapshot, load_snapshot_config
 from targetbench.logging import get_logger
 from targetbench.paths import DEFAULT_SNAPSHOT_CONFIG, default_store_path, raw_dir
+from targetbench.provenance import git_state
 
 if TYPE_CHECKING:
     from targetbench.questions import QuestionGenerator
@@ -57,23 +57,6 @@ def build_store_command(
 
 
 STORE_OPTION = typer.Option(None, "--store", help="DuckDB store (default data/).")
-
-
-def _git_state() -> tuple[str, bool]:
-    """Return the current commit and whether ``src/`` has local changes."""
-    try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain", "--", "src"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown", True
-    return commit, bool(status)
 
 
 @app.command()
@@ -126,7 +109,7 @@ def _write_split(
     pool_size = POOL_FACTOR * sum(per_template.values())
     pools = {t: generator.build(t, pool_size, seed) for t in TEMPLATES}
     splits, dropped = assign_splits(pools, per_template)
-    commit, dirty = _git_state()
+    commit, dirty = git_state()
     manifest = write_benchmark(
         splits,
         out_dir,
@@ -192,3 +175,64 @@ def serve(store: Path | None = STORE_OPTION) -> None:
     from targetbench.mcp_server import build_server
 
     build_server(store or default_store_path()).run("stdio")
+
+
+@app.command()
+def run(
+    model: str = typer.Option(..., "--model", help="Model id in configs/models.yaml."),
+    condition: str = typer.Option(
+        "llm_only", "--condition", help="llm_only, rag or agent."
+    ),
+    split: str = typer.Option("dev", "--split", help="dev or test."),
+    confirm_frozen: bool = typer.Option(
+        False, "--confirm-frozen", help="Required to run the frozen test split."
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", min=1, help="First N questions, round-robin over templates."
+    ),
+    run_id: str | None = typer.Option(None, "--run-id", help="Run directory name."),
+    models_config: Path = typer.Option(
+        Path("configs/models.yaml"), "--models-config", exists=True, dir_okay=False
+    ),
+    runs_dir: Path = typer.Option(Path("runs"), "--runs-dir"),
+) -> None:
+    """Evaluate one model and condition on a split (resumable)."""
+    from targetbench.benchmark import FrozenSplitError
+    from targetbench.eval import run_eval
+    from targetbench.llm import LLMError, load_models
+
+    models = load_models(models_config)
+    if model not in models:
+        typer.echo(f"Unknown model {model!r}; known: {', '.join(models)}", err=True)
+        raise typer.Exit(code=2)
+    try:
+        run_dir = run_eval(
+            models[model],
+            condition,
+            split,
+            confirm_frozen=confirm_frozen,
+            limit=limit,
+            run_id=run_id,
+            runs_dir=runs_dir,
+        )
+    except (FrozenSplitError, NotImplementedError, ValueError, LLMError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(str(run_dir))
+
+
+@app.command()
+def report(
+    runs: list[Path] = typer.Argument(..., exists=True, file_okay=False),
+    out_dir: Path = typer.Option(Path("results"), "--out-dir"),
+) -> None:
+    """Print a markdown report of one or more runs and save it to results/."""
+    from targetbench.analysis import format_report, load_run, report_name
+
+    loaded = [load_run(path) for path in runs]
+    text = format_report(loaded)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{report_name(loaded)}.md"
+    out.write_text(text)
+    typer.echo(text)
+    typer.echo(f"-> {out}")
