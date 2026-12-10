@@ -35,6 +35,17 @@ def raw_dir() -> Path:
     return data_dir() / "raw"
 
 
+def default_rag_dir() -> Path:
+    """Return the directory of the RAG cards and index.
+
+    Returns
+    -------
+    Path
+        ``<data_dir>/rag``.
+    """
+    return data_dir() / "rag"
+
+
 def default_store_path() -> Path:
     """Return the default DuckDB store path.
 

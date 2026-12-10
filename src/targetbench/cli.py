@@ -7,11 +7,17 @@ import typer
 
 from targetbench.data.snapshot import fetch_snapshot, load_snapshot_config
 from targetbench.logging import get_logger
-from targetbench.paths import DEFAULT_SNAPSHOT_CONFIG, default_store_path, raw_dir
+from targetbench.paths import (
+    DEFAULT_SNAPSHOT_CONFIG,
+    default_rag_dir,
+    default_store_path,
+    raw_dir,
+)
 from targetbench.provenance import git_state
 
 if TYPE_CHECKING:
     from targetbench.questions import QuestionGenerator
+    from targetbench.rag.embed import Embedder
 
 app = typer.Typer(
     help="Typed drug-target-discovery tools over a frozen Open Targets snapshot.",
@@ -175,6 +181,94 @@ def serve(store: Path | None = STORE_OPTION) -> None:
     from targetbench.mcp_server import build_server
 
     build_server(store or default_store_path()).run("stdio")
+
+
+RAG_DIR_OPTION = typer.Option(
+    None, "--rag-dir", help="RAG cards and index directory (default data/rag)."
+)
+
+
+@app.command("build-cards")
+def build_cards_command(
+    store: Path | None = STORE_OPTION,
+    rag_dir: Path | None = RAG_DIR_OPTION,
+) -> None:
+    """Render the RAG text cards from the store (data/rag/cards.parquet)."""
+    from targetbench.rag.cards import CARDS_NAME, build_cards, write_cards
+    from targetbench.store import Store
+
+    db = Store(store or default_store_path())
+    try:
+        cards = build_cards(db)
+    finally:
+        db.close()
+    out = (rag_dir or default_rag_dir()) / CARDS_NAME
+    meta = write_cards(cards, out)
+    for kind, n in meta["counts"].items():
+        typer.echo(f"{kind}: {n}")
+    typer.echo(
+        f"{meta['n_cards']} cards, characters {meta['chars']}, "
+        f"{meta['over_max_chars']} over {meta['max_card_chars']} -> {out}"
+    )
+
+
+def make_embedder(model: str, base_url: str | None) -> "Embedder":
+    """Build the Ollama embedder of ``tbench build-index`` (patched in tests).
+
+    Parameters
+    ----------
+    model : str
+        Ollama model tag.
+    base_url : str or None
+        Server URL (default local Ollama).
+
+    Returns
+    -------
+    Embedder
+        Ollama embedder.
+    """
+    from targetbench.rag.embed import OllamaEmbedder
+
+    if base_url:
+        return OllamaEmbedder(model, base_url=base_url)
+    return OllamaEmbedder(model)
+
+
+@app.command("build-index")
+def build_index_command(
+    rag_dir: Path | None = RAG_DIR_OPTION,
+    model: str = typer.Option(
+        "nomic-embed-text", "--model", help="Local Ollama embedding model."
+    ),
+    base_url: str | None = typer.Option(None, "--base-url", help="Ollama URL."),
+    batch_size: int = typer.Option(32, "--batch-size", min=1),
+    part_size: int = typer.Option(2048, "--part-size", min=1),
+    pause: float = typer.Option(
+        0.0, "--pause", min=0.0, help="Seconds to pause after each request."
+    ),
+) -> None:
+    """Build the BM25 + dense RAG index (resumable) next to the cards."""
+    from targetbench.rag.index import build_index
+
+    embedder = make_embedder(model, base_url)
+    try:
+        meta = build_index(
+            rag_dir or default_rag_dir(),
+            embedder,
+            batch_size=batch_size,
+            part_size=part_size,
+            pause_s=pause,
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    finally:
+        embedder.close()
+    info = meta["embedder"]
+    typer.echo(
+        f"{meta['n_cards']} cards; {info['model']} ({info['digest'][:12]}, "
+        f"dim {info['dim']}); build {meta['build_s']}; sizes {meta['sizes_bytes']}"
+    )
 
 
 @app.command()
