@@ -22,7 +22,10 @@ CONFIG_OPTION = typer.Option(
 @app.command()
 def fetch(
     dataset: list[str] | None = typer.Option(
-        None, "--dataset", "-d", help="Dataset to fetch (repeatable); default all."
+        None,
+        "--dataset",
+        "-d",
+        help="Dataset, derived dataset or figshare source (repeatable); default all.",
     ),
     config: Path = CONFIG_OPTION,
 ) -> None:

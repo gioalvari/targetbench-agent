@@ -14,3 +14,24 @@ datasets:
   - drug_mechanism_of_action
   - drug_molecule
   - target_essentiality
+  - study
+  - credible_set
+  - l2g_prediction
+# Derived by HTTP range reads of four columns of credible_set_variant
+# (~3.2 GB in full): smallest p-value and its beta per GWAS credible set.
+derived:
+  - credible_set_stats
+# Replogle et al. 2022 genome-wide Perturb-seq, pseudo-bulk z-normalised
+# expression per perturbation (CC BY 4.0).
+figshare:
+  - name: replogle2022
+    article_id: 20029387
+    version: 1
+    licence: CC BY 4.0
+    citation: >-
+      Replogle et al. 2022, Cell 185:2559 (figshare 20029387 v1, CC BY 4.0)
+    files:
+      - name: K562_gwps_normalized_bulk_01.h5ad
+        cell_line: K562
+      - name: rpe1_normalized_bulk_01.h5ad
+        cell_line: RPE1

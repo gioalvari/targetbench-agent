@@ -5,6 +5,9 @@ parts behind a plain Apache index page. :func:`fetch_snapshot` lists every
 configured dataset, downloads the parts with streaming ``httpx`` requests
 (skipping files already present with the expected size) and writes
 ``MANIFEST.json`` with URL, size, SHA-256, release and fetch time per file.
+The same manifest also records figshare files
+(:mod:`targetbench.data.figshare`) and datasets derived by column projection
+(:mod:`targetbench.data.credible_set_stats`).
 """
 
 import hashlib
@@ -14,7 +17,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 from urllib.parse import urljoin
 
 import httpx
@@ -40,6 +43,58 @@ _SIZE_UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
 T = TypeVar("T")
 
 
+class FigshareFile(BaseModel):
+    """One file of a figshare article.
+
+    Attributes
+    ----------
+    name : str
+        File name as listed by the figshare API.
+    cell_line : str or None
+        Cell line the file describes (used by the Perturb-seq store tables).
+    """
+
+    name: str
+    cell_line: str | None = None
+
+
+class FigshareSource(BaseModel):
+    """Files to download from one version of a figshare article.
+
+    Attributes
+    ----------
+    name : str
+        Short source name, also usable with ``tbench fetch --dataset``.
+    article_id : int
+        Figshare article id.
+    version : int
+        Article version (pinned so the snapshot stays frozen).
+    licence : str
+        Licence of the files, recorded in the docs and the store.
+    citation : str
+        Short citation shown in tool outputs.
+    files : list[FigshareFile]
+        Files to download.
+    """
+
+    name: str
+    article_id: int
+    version: int
+    licence: str
+    citation: str
+    files: list[FigshareFile] = Field(min_length=1)
+
+    @property
+    def directory(self) -> str:
+        """Return the raw sub-directory, ``figshare/<article>.v<version>``."""
+        return f"figshare/{self.article_id}.v{self.version}"
+
+    @property
+    def release(self) -> str:
+        """Return the source version recorded in manifests and outputs."""
+        return f"figshare:{self.article_id}.v{self.version}"
+
+
 class SnapshotConfig(BaseModel):
     """Which release and datasets make up the frozen snapshot.
 
@@ -55,6 +110,12 @@ class SnapshotConfig(BaseModel):
         Refuse to download a dataset whose index size exceeds this.
     datasets : list[str]
         Dataset directory names to download.
+    derived : list[str]
+        Datasets derived from remote files by column projection (see
+        :mod:`targetbench.data.credible_set_stats`); currently only
+        ``credible_set_stats``.
+    figshare : list[FigshareSource]
+        Extra files from figshare articles.
     """
 
     source: str = "opentargets"
@@ -62,6 +123,18 @@ class SnapshotConfig(BaseModel):
     base_url: str
     max_dataset_bytes: int = 1_500_000_000
     datasets: list[str] = Field(min_length=1)
+    derived: list[Literal["credible_set_stats"]] = Field(default_factory=list)
+    figshare: list[FigshareSource] = Field(default_factory=list)
+
+    def names(self) -> list[str]:
+        """Return every fetchable name: datasets, derived and figshare sources.
+
+        Returns
+        -------
+        list[str]
+            Names in fetch order.
+        """
+        return [*self.datasets, *self.derived, *(f.name for f in self.figshare)]
 
 
 class RemoteFile(BaseModel):
@@ -104,6 +177,10 @@ class ManifestEntry(BaseModel):
         Source release identifier.
     fetched_at : str
         UTC ISO-8601 time the entry was written.
+    derived_from : dict[str, int] or None
+        For derived files: upstream URL -> upstream size in bytes.
+    note : str or None
+        How a derived file was computed.
     """
 
     dataset: str
@@ -113,6 +190,8 @@ class ManifestEntry(BaseModel):
     sha256: str
     release: str
     fetched_at: str
+    derived_from: dict[str, int] | None = None
+    note: str | None = None
 
 
 class Manifest(BaseModel):
@@ -296,7 +375,9 @@ def remote_size(client: httpx.Client, url: str) -> int | None:
     return int(length) if length is not None else None
 
 
-def download_file(client: httpx.Client, url: str, dest: Path) -> bool:
+def download_file(
+    client: httpx.Client, url: str, dest: Path, expected: int | None = None
+) -> bool:
     """Stream ``url`` to ``dest`` unless a file of the same size exists.
 
     Parameters
@@ -307,6 +388,8 @@ def download_file(client: httpx.Client, url: str, dest: Path) -> bool:
         Source URL.
     dest : Path
         Destination file; written via a ``.part`` sibling and renamed.
+    expected : int, optional
+        Known size in bytes; when omitted it is read with a ``HEAD`` request.
 
     Returns
     -------
@@ -318,7 +401,8 @@ def download_file(client: httpx.Client, url: str, dest: Path) -> bool:
     OSError
         If the downloaded size differs from ``Content-Length``.
     """
-    expected = remote_size(client, url)
+    if expected is None:
+        expected = remote_size(client, url)
     if dest.exists() and expected is not None and dest.stat().st_size == expected:
         logger.info("skip %s (already %d bytes)", dest.name, expected)
         return False
@@ -382,6 +466,84 @@ def dataset_dir(raw_root: Path, config: SnapshotConfig, dataset: str) -> Path:
     return raw_root / config.source / config.release / dataset
 
 
+def write_manifest(path: Path, manifest: Manifest) -> None:
+    """Write ``MANIFEST.json`` (sorted keys, unset optional fields omitted).
+
+    Parameters
+    ----------
+    path : Path
+        Destination file.
+    manifest : Manifest
+        Manifest to write.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = manifest.model_dump(exclude_none=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def manifest_entry(
+    raw_root: Path, dest: Path, dataset: str, url: str, release: str
+) -> ManifestEntry:
+    """Describe one local file (size and SHA-256 computed now).
+
+    Parameters
+    ----------
+    raw_root : Path
+        Raw data directory; the entry path is relative to it.
+    dest : Path
+        Local file.
+    dataset : str
+        Dataset or source name.
+    url : str
+        Source URL.
+    release : str
+        Source release identifier.
+
+    Returns
+    -------
+    ManifestEntry
+        New entry.
+    """
+    return ManifestEntry(
+        dataset=dataset,
+        path=dest.relative_to(raw_root).as_posix(),
+        url=url,
+        bytes=dest.stat().st_size,
+        sha256=sha256_file(dest),
+        release=release,
+        fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+
+
+def _fetch_dataset(
+    http: httpx.Client,
+    config: SnapshotConfig,
+    raw_root: Path,
+    dataset: str,
+    manifest: Manifest,
+) -> None:
+    """Download one Open Targets dataset and add its files to ``manifest``."""
+    files = list_dataset(http, config, dataset)
+    total = sum(f.approx_bytes for f in files)
+    if total > config.max_dataset_bytes:
+        raise SnapshotTooLargeError(
+            f"{dataset}: ~{total / 1e9:.2f} GB exceeds "
+            f"{config.max_dataset_bytes / 1e9:.2f} GB"
+        )
+    logger.info("%s: %d files, ~%.1f MB", dataset, len(files), total / 1e6)
+    target_dir = dataset_dir(raw_root, config, dataset)
+    for remote in files:
+        dest = target_dir / remote.name
+        download_file(http, remote.url, dest)
+        rel = dest.relative_to(raw_root).as_posix()
+        previous = manifest.files.get(rel)
+        if previous is not None and previous.bytes == dest.stat().st_size:
+            continue
+        manifest.files[rel] = manifest_entry(
+            raw_root, dest, dataset, remote.url, config.release
+        )
+
+
 def fetch_snapshot(
     config: SnapshotConfig,
     raw_root: Path,
@@ -397,7 +559,8 @@ def fetch_snapshot(
     raw_root : Path
         Raw data directory; the manifest is written at its root.
     datasets : Iterable[str], optional
-        Subset of ``config.datasets``; all of them by default.
+        Subset of :meth:`SnapshotConfig.names` (Open Targets datasets,
+        derived datasets, figshare sources); all of them by default.
     client : httpx.Client, optional
         HTTP client (a new one is created and closed if omitted).
 
@@ -413,46 +576,29 @@ def fetch_snapshot(
     SnapshotTooLargeError
         If a dataset exceeds ``config.max_dataset_bytes``.
     """
-    selected = list(datasets) if datasets is not None else list(config.datasets)
-    unknown = sorted(set(selected) - set(config.datasets))
+    from targetbench.data.credible_set_stats import fetch_credible_set_stats
+    from targetbench.data.figshare import fetch_figshare
+
+    selected = list(datasets) if datasets is not None else config.names()
+    unknown = sorted(set(selected) - set(config.names()))
     if unknown:
         raise ValueError(f"Datasets not in the snapshot config: {unknown}")
     own_client = client is None
     http = client or httpx.Client(timeout=TIMEOUT, follow_redirects=True)
     manifest_path = raw_root / MANIFEST_NAME
     manifest = read_manifest(manifest_path, config)
+    figshare = {source.name: source for source in config.figshare}
     try:
-        for dataset in selected:
-            files = list_dataset(http, config, dataset)
-            total = sum(f.approx_bytes for f in files)
-            if total > config.max_dataset_bytes:
-                raise SnapshotTooLargeError(
-                    f"{dataset}: ~{total / 1e9:.2f} GB exceeds "
-                    f"{config.max_dataset_bytes / 1e9:.2f} GB"
-                )
-            logger.info("%s: %d files, ~%.1f MB", dataset, len(files), total / 1e6)
-            target_dir = dataset_dir(raw_root, config, dataset)
-            for remote in files:
-                dest = target_dir / remote.name
-                download_file(http, remote.url, dest)
-                rel = dest.relative_to(raw_root).as_posix()
-                previous = manifest.files.get(rel)
-                size = dest.stat().st_size
-                if previous is not None and previous.bytes == size:
-                    continue
-                manifest.files[rel] = ManifestEntry(
-                    dataset=dataset,
-                    path=rel,
-                    url=remote.url,
-                    bytes=size,
-                    sha256=sha256_file(dest),
-                    release=config.release,
-                    fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                )
-            manifest_path.parent.mkdir(parents=True, exist_ok=True)
-            manifest_path.write_text(
-                json.dumps(manifest.model_dump(), indent=2, sort_keys=True) + "\n"
-            )
+        for name in config.names():
+            if name not in selected:
+                continue
+            if name in figshare:
+                fetch_figshare(http, figshare[name], raw_root, manifest)
+            elif name in config.derived:
+                fetch_credible_set_stats(http, config, raw_root, manifest)
+            else:
+                _fetch_dataset(http, config, raw_root, name, manifest)
+            write_manifest(manifest_path, manifest)
     finally:
         if own_client:
             http.close()
