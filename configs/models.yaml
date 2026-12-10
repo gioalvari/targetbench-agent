@@ -1,0 +1,38 @@
+# Models under evaluation (fixed at S4; see PROTOCOL.md, Amendments).
+#
+# Shared settings across models and conditions: temperature 0, seed 0, the
+# same max_tokens per model in every condition, reasoning/thinking disabled.
+# OpenRouter reads its key from $OPENROUTER_API_KEY (never stored here).
+
+models:
+  - id: qwen4-35b-a3b
+    provider: openrouter
+    model: qwen/qwen4-35b-a3b
+    max_tokens: 4096
+    temperature: 0.0
+    seed: 0
+    logprobs: true
+    # OpenRouter unified reasoning parameter; disabled for every condition.
+    reasoning:
+      enabled: false
+    # Only route to providers that honour every parameter we send (tools,
+    # seed, logprobs); fallbacks between such providers are allowed and the
+    # serving provider is recorded per request.
+    provider_routing:
+      require_parameters: true
+      allow_fallbacks: true
+    timeout_s: 300
+    pricing: "OpenRouter list price Dec 2026: $0.024/M input, $0.144/M output tokens; accounting uses usage.cost"
+
+  - id: qwen3.5-9b
+    provider: ollama
+    model: qwen3.5:9b
+    max_tokens: 4096
+    temperature: 0.0
+    seed: 0
+    logprobs: true
+    think: false
+    num_ctx: 16384
+    keep_alive: 2m
+    timeout_s: 600
+    pricing: "local (Ollama), cost 0; report tokens and seconds"
