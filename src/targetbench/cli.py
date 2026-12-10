@@ -1,12 +1,17 @@
 """Command line interface (``tbench``)."""
 
+import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
 from targetbench.data.snapshot import fetch_snapshot, load_snapshot_config
 from targetbench.logging import get_logger
 from targetbench.paths import DEFAULT_SNAPSHOT_CONFIG, default_store_path, raw_dir
+
+if TYPE_CHECKING:
+    from targetbench.questions import QuestionGenerator
 
 app = typer.Typer(
     help="Typed drug-target-discovery tools over a frozen Open Targets snapshot.",
@@ -54,6 +59,23 @@ def build_store_command(
 STORE_OPTION = typer.Option(None, "--store", help="DuckDB store (default data/).")
 
 
+def _git_state() -> tuple[str, bool]:
+    """Return the current commit and whether ``src/`` has local changes."""
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--", "src"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown", True
+    return commit, bool(status)
+
+
 @app.command()
 def questions(
     n: int = typer.Option(30, "--n", min=1, help="Number of questions."),
@@ -61,6 +83,16 @@ def questions(
     out: Path = typer.Option(
         Path("data/questions/dev_v0.jsonl"), "--out", help="Output JSONL file."
     ),
+    split: bool = typer.Option(
+        False,
+        "--split",
+        help="Write entity-disjoint dev/test splits and a manifest to --out-dir.",
+    ),
+    out_dir: Path = typer.Option(
+        Path("data/questions"), "--out-dir", help="Output directory of --split."
+    ),
+    dev_per_template: int = typer.Option(10, "--dev-per-template", min=1),
+    test_per_template: int = typer.Option(50, "--test-per-template", min=1),
     store: Path | None = STORE_OPTION,
 ) -> None:
     """Generate benchmark questions with answers computed from the store."""
@@ -69,11 +101,63 @@ def questions(
 
     db = Store(store or default_store_path())
     try:
-        generated = QuestionGenerator(db).generate(n, seed)
+        generator = QuestionGenerator(db)
+        if not split:
+            generated = generator.generate(n, seed)
+            write_questions(generated, out)
+            typer.echo(f"{len(generated)} questions -> {out}")
+            return
+        per_template = {"dev": dev_per_template, "test": test_per_template}
+        _write_split(generator, seed, per_template, out_dir)
     finally:
         db.close()
-    write_questions(generated, out)
-    typer.echo(f"{len(generated)} questions -> {out}")
+
+
+def _write_split(
+    generator: "QuestionGenerator",
+    seed: int,
+    per_template: dict[str, int],
+    out_dir: Path,
+) -> None:
+    """Generate pools, assign entity-disjoint splits and write them."""
+    from targetbench.benchmark import POOL_FACTOR, assign_splits, write_benchmark
+    from targetbench.questions import TEMPLATES
+
+    pool_size = POOL_FACTOR * sum(per_template.values())
+    pools = {t: generator.build(t, pool_size, seed) for t in TEMPLATES}
+    splits, dropped = assign_splits(pools, per_template)
+    commit, dirty = _git_state()
+    manifest = write_benchmark(
+        splits,
+        out_dir,
+        {
+            "release": generator.release,
+            "seed": seed,
+            "generator_commit": commit,
+            "generator_dirty": dirty,
+            "per_template": per_template,
+            "pool_size": {t: len(p) for t, p in pools.items()},
+            "thresholds": generator.thresholds.model_dump(),
+            "popularity_cutpoints": generator.popularity_cutpoints(),
+            "skipped": {
+                t: {
+                    "generator": dict(sorted(generator.skips[t].items())),
+                    "split": dict(sorted(dropped[t].items())),
+                }
+                for t in TEMPLATES
+            },
+        },
+    )
+    for name, entry in manifest["files"].items():
+        typer.echo(f"{name}: {entry['n']} questions {entry['per_template']}")
+        short = {
+            t: entry["per_template"].get(t, 0)
+            for t in TEMPLATES
+            if entry["per_template"].get(t, 0) < per_template[name.split(".")[0]]
+        }
+        if short:
+            logger.warning("%s: templates short of quota: %s", name, short)
+    typer.echo(f"-> {out_dir}")
 
 
 @app.command("verify-questions")
