@@ -1,17 +1,20 @@
-"""Tiny synthetic Open Targets snapshot mirroring the 26.12 parquet schemas.
+"""Tiny synthetic snapshot mirroring the 26.12 parquet and figshare schemas.
 
 Only the columns the store reads are written. Layout::
 
     <raw>/opentargets/test/<dataset>/part-00000.parquet
+    <raw>/figshare/1.v1/{k562,rpe1}.h5ad
 """
 
 from pathlib import Path
 from typing import Any
 
+import h5py
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from targetbench.data.snapshot import SnapshotConfig
+from targetbench.data.snapshot import FigshareFile, FigshareSource, SnapshotConfig
 
 RELEASE = "test"
 N_GENES = 12
@@ -52,7 +55,267 @@ def config() -> SnapshotConfig:
             "drug_mechanism_of_action",
             "drug_molecule",
             "target_essentiality",
+            "study",
+            "credible_set",
+            "l2g_prediction",
         ],
+        derived=["credible_set_stats"],
+        figshare=[FIGSHARE],
+    )
+
+
+FIGSHARE = FigshareSource(
+    name="screens",
+    article_id=1,
+    version=1,
+    licence="CC BY 4.0",
+    citation="Synthetic screens (figshare 1 v1)",
+    files=[
+        FigshareFile(name="k562.h5ad", cell_line="K562"),
+        FigshareFile(name="rpe1.h5ad", cell_line="RPE1"),
+        FigshareFile(name="README.txt"),
+    ],
+)
+GWAS_STUDY = "GCST0001"
+GWAS_STUDY_2 = "GCST0002"
+QTL_STUDY = "QTL0001"
+
+
+def credible_set_id(i: int) -> str:
+    """Return a synthetic credible set id."""
+    return f"cs{i:02d}"
+
+
+def _gwas_tables() -> dict[str, list[dict[str, Any]]]:
+    """Study, credible set, L2G and derived stats rows.
+
+    Disease 1 has two GWAS studies (GCST0001 also maps to disease 2); a QTL
+    study and its credible set must be ignored. GENE3 is the top L2G gene at
+    three loci of disease 1 across both studies.
+    """
+    studies = [
+        {
+            "studyId": GWAS_STUDY,
+            "studyType": "gwas",
+            "traitFromSource": "Trait one",
+            "diseaseIds": [disease_id(2), disease_id(1)],
+            "pubmedId": "111",
+            "publicationFirstAuthor": "Doe J",
+            "publicationDate": "2020-01-01",
+            "nSamples": 1000,
+            "nCases": 400,
+            "nControls": 600,
+            "hasSumstats": True,
+            "projectId": "GCST",
+        },
+        {
+            "studyId": GWAS_STUDY_2,
+            "studyType": "gwas",
+            "traitFromSource": "Trait one replication",
+            "diseaseIds": [disease_id(1)],
+            "pubmedId": None,
+            "publicationFirstAuthor": None,
+            "publicationDate": None,
+            "nSamples": 500,
+            "nCases": None,
+            "nControls": None,
+            "hasSumstats": False,
+            "projectId": "GCST",
+        },
+        {
+            "studyId": QTL_STUDY,
+            "studyType": "eqtl",
+            "traitFromSource": "expression",
+            "diseaseIds": [disease_id(1)],
+            "pubmedId": None,
+            "publicationFirstAuthor": None,
+            "publicationDate": None,
+            "nSamples": 100,
+            "nCases": None,
+            "nControls": None,
+            "hasSumstats": True,
+            "projectId": "GTEx",
+        },
+    ]
+    # (credible set, study, lead variant, mantissa, exponent, beta)
+    loci = [
+        (1, GWAS_STUDY, "1_1000_A_G", 2.0, -30, 0.2),
+        (2, GWAS_STUDY, "2_2000_C_T", 5.0, -9, -0.1),
+        (3, GWAS_STUDY_2, "1_1010_A_G", 1.0, -12, None),
+        (4, GWAS_STUDY_2, "3_3000_G_A", None, None, None),
+        (5, QTL_STUDY, "1_1000_A_G", 1.0, -100, 1.0),
+    ]
+    credible_sets = [
+        {
+            "id": credible_set_id(i),
+            "chromosome": variant.split("_")[0],
+            "locusStart": int(variant.split("_")[1]) - 10,
+            "locusEnd": int(variant.split("_")[1]) + 10,
+            "studyId": study,
+            "studyType": "eqtl" if study == QTL_STUDY else "gwas",
+            "leadVariantId": variant,
+            "fineMappingMethod": "SuSiE" if i % 2 else "PICS",
+            "logBayesFactor": None,
+            "confidence": 3,
+        }
+        for i, study, variant, *_ in loci
+    ]
+    stats = [
+        {
+            "credibleSetId": credible_set_id(i),
+            "pValueMantissa": m,
+            "pValueExponent": e,
+            "negLog10P": None if m is None else -(np.log10(m) + e),
+            "beta": beta,
+            "nVariants": 3,
+        }
+        for i, _, _, m, e, beta in loci
+        if i != 4  # a set without statistics
+    ]
+    l2g = [
+        (1, 3, 0.9),
+        (1, 4, 0.3),
+        (2, 3, 0.6),
+        (2, 5, 0.7),
+        (3, 3, 0.8),
+        (4, 6, 0.55),
+        (5, 3, 0.99),
+    ]
+    predictions = [
+        {"credibleSetId": credible_set_id(i), "geneId": gene_id(g), "score": score}
+        for i, g, score in l2g
+    ]
+    return {
+        "study": studies,
+        "credible_set": credible_sets,
+        "l2g_prediction": predictions,
+        "credible_set_stats": stats,
+    }
+
+
+# K562 perturbations: (obs index, cells, fold_expr, DE genes, profile key).
+# GENE1/GENE2 share profile "a", GENE3/GENE4 share "b"; GENE1 has a second,
+# weaker transcript; FAMOUS has no Ensembl id (mapped by symbol).
+K562_PERTURBATIONS = [
+    ("1_GENE1_P1_" + gene_id(1), 50, 0.1, 300, "a"),
+    ("2_GENE1_P2_" + gene_id(1), 80, 0.6, 20, "a"),
+    ("3_GENE2_P1P2_" + gene_id(2), 60, 0.2, 250, "a"),
+    ("4_GENE3_P1P2_" + gene_id(3), 40, 0.15, 200, "b"),
+    ("5_GENE4_P1P2_" + gene_id(4), 45, None, 180, "b"),
+    ("6_FAMOUS_P1_nan", 30, 0.3, 10, "c"),
+    ("7_non-targeting_non-targeting_non-targeting", 500, None, 0, "zero"),
+    ("8_non-targeting_non-targeting_non-targeting", 500, None, 0, "zero"),
+]
+READOUT_IDS = [gene_id(i) for i in range(1, 9)] + ["ENSG00000999999", gene_id(12)]
+READOUT_SYMBOLS = [f"GENE{i}" for i in range(1, 9)] + ["NOTINOT", "GENE12"]
+INF_COLUMN = 9  # GENE12 has +inf for one perturbation and must be dropped
+
+
+def _profiles(keys: list[str], n_readouts: int) -> np.ndarray:
+    """Deterministic profiles: shared patterns plus small gene-specific noise."""
+    rng = np.random.default_rng(0)
+    patterns = {
+        "a": np.linspace(-3, 3, n_readouts),
+        "b": np.sin(np.arange(n_readouts)) * 2,
+        "c": rng.normal(size=n_readouts),
+        "zero": np.zeros(n_readouts),
+    }
+    rows = [patterns[k] + rng.normal(scale=0.1, size=n_readouts) for k in keys]
+    return np.vstack(rows).astype(np.float32)
+
+
+def write_h5ad(
+    path: Path,
+    obs_index: list[str],
+    obs_columns: dict[str, Any],
+    var_ids: list[str],
+    var_names: list[str],
+    x: np.ndarray,
+    old_categoricals: bool = True,
+) -> None:
+    """Write a minimal AnnData file as the Replogle bulk files are laid out.
+
+    Parameters
+    ----------
+    path : Path
+        Output file.
+    obs_index, var_ids : list[str]
+        Index values of ``obs`` (``gene_transcript``) and ``var``
+        (``gene_id``).
+    obs_columns : dict
+        Extra numeric ``obs`` columns.
+    var_names : list[str]
+        ``var/gene_name`` values, stored as a categorical.
+    x : numpy.ndarray
+        Matrix (obs x var).
+    old_categoricals : bool, default True
+        Store categoricals as codes with an HDF5 object reference to their
+        categories (anndata < 0.8, as in the real files) instead of a
+        ``codes``/``categories`` group.
+    """
+    text = h5py.string_dtype()
+    with h5py.File(path, "w") as handle:
+        handle.create_dataset("X", data=x)
+        obs = handle.create_group("obs")
+        obs.attrs["_index"] = "gene_transcript"
+        obs.attrs.create("column-order", list(obs_columns), dtype=text)
+        obs.create_dataset(
+            "gene_transcript", data=np.array(obs_index, dtype=object), dtype=text
+        )
+        for name, values in obs_columns.items():
+            obs.create_dataset(name, data=np.asarray(values))
+        var = handle.create_group("var")
+        var.attrs["_index"] = "gene_id"
+        var.attrs.create("column-order", ["gene_name"], dtype=text)
+        var.create_dataset("gene_id", data=np.array(var_ids, dtype=object), dtype=text)
+        categories = sorted(set(var_names))
+        codes = np.array([categories.index(n) for n in var_names], dtype=np.int16)
+        cats = np.array(categories, dtype=object)
+        if old_categoricals:
+            stored = var.create_group("__categories").create_dataset(
+                "gene_name", data=cats, dtype=text
+            )
+            var.create_dataset("gene_name", data=codes)
+            var["gene_name"].attrs["categories"] = stored.ref
+        else:
+            group = var.create_group("gene_name")
+            group.create_dataset("codes", data=codes)
+            group.create_dataset("categories", data=cats, dtype=text)
+
+
+def write_screens(directory: Path) -> None:
+    """Write the K562 (old encoding) and RPE1 (new encoding) screens."""
+    directory.mkdir(parents=True, exist_ok=True)
+    n = len(READOUT_IDS)
+    ids = [p[0] for p in K562_PERTURBATIONS]
+    x = _profiles([p[4] for p in K562_PERTURBATIONS], n)
+    x[0, INF_COLUMN] = np.inf
+    nan = float("nan")
+    write_h5ad(
+        directory / "k562.h5ad",
+        ids,
+        {
+            "num_cells_filtered": np.array([p[1] for p in K562_PERTURBATIONS], float),
+            "fold_expr": np.array(
+                [nan if p[2] is None else p[2] for p in K562_PERTURBATIONS]
+            ),
+            "control_expr": np.ones(len(ids)),
+            "anderson_darling_counts": np.array([p[3] for p in K562_PERTURBATIONS]),
+            "energy_test_p_value": np.full(len(ids), 1e-4),
+        },
+        READOUT_IDS,
+        READOUT_SYMBOLS,
+        x,
+    )
+    rpe1 = ["1_GENE2_P1P2_" + gene_id(2), "2_GENE5_P1_" + gene_id(5)]
+    write_h5ad(
+        directory / "rpe1.h5ad",
+        rpe1,
+        {},
+        READOUT_IDS[:4],
+        READOUT_SYMBOLS[:4],
+        _profiles(["a", "b"], 4),
+        old_categoricals=False,
     )
 
 
@@ -245,9 +508,11 @@ def write_raw(raw: Path) -> SnapshotConfig:
         "drug_molecule": molecules,
         "drug_mechanism_of_action": mechanisms,
         "target_essentiality": essentiality,
+        **_gwas_tables(),
     }
     for name, rows in tables.items():
         directory = raw / cfg.source / cfg.release / name
         directory.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.Table.from_pylist(rows), directory / "part-00000.parquet")
+    write_screens(raw / FIGSHARE.directory)
     return cfg

@@ -170,3 +170,159 @@ def test_mcp_server_reports_errors(tools: TargetBenchTools) -> None:
     server = build_server(tools)
     with pytest.raises(ToolError, match="search_target"):
         _call(server, "get_target", {"target_id_or_symbol": "NOPE"})
+
+
+# -- GWAS -------------------------------------------------------------------
+
+D1 = synthetic.disease_id(1)
+G3 = synthetic.gene_id(3)
+
+
+def test_gwas_loci_for_disease(tools: TargetBenchTools) -> None:
+    result = tools.gwas_loci_for_disease(D1, k=3)
+    assert result.source.startswith("Open Targets Platform test")
+    assert (result.n_studies, result.n_credible_sets) == (2, 4)  # QTL excluded
+    assert [locus.study_locus_id for locus in result.loci] == ["cs01", "cs03", "cs02"]
+    top = result.loci[0]
+    assert top.p_value == "2e-30"
+    assert top.neg_log10_p == pytest.approx(29.699, abs=1e-3)
+    assert (top.chromosome, top.position) == ("1", 1000)
+    assert (top.top_gene_symbol, top.top_l2g_score) == ("GENE3", 0.9)
+    assert top.trait == "Trait one"
+    # The set without statistics sorts last.
+    last = tools.gwas_loci_for_disease(D1, k=10).loci[-1]
+    assert (last.study_locus_id, last.p_value) == ("cs04", None)
+    assert tools.gwas_loci_for_disease(D2).n_credible_sets == 2
+    empty = tools.gwas_loci_for_disease(synthetic.disease_id(5))
+    assert (empty.n_studies, empty.loci) == (0, [])
+
+
+def test_l2g_top_genes(tools: TargetBenchTools) -> None:
+    result = tools.l2g_top_genes(D1)
+    assert [g.symbol for g in result.genes] == ["GENE3", "GENE5", "GENE6"]
+    gene3 = result.genes[0]
+    assert (gene3.n_credible_sets, gene3.n_studies, gene3.max_l2g) == (3, 2, 0.9)
+    assert result.n_genes == 3
+    loose = tools.l2g_top_genes(D1, k=1, min_score=0.0)
+    assert loose.n_genes == 4
+    assert [g.symbol for g in loose.genes] == ["GENE3"]
+    with pytest.raises(ValueError, match="threshold"):
+        tools.l2g_top_genes(D1, min_score=2.0)
+
+
+def test_gwas_evidence_for_target(tools: TargetBenchTools) -> None:
+    result = tools.gwas_evidence_for_target("GENE3")
+    assert (result.n_credible_sets, result.n_top_gene, result.n_studies) == (3, 2, 2)
+    assert [locus.study_locus_id for locus in result.loci] == ["cs01", "cs03", "cs02"]
+    assert result.loci[2].is_top_gene is False
+    assert result.loci[0].disease_ids == [D1, D2]
+    assert result.disease_id is None
+    by_disease = tools.gwas_evidence_for_target(G3, disease=D2, k=1)
+    assert by_disease.disease_name == "disease 2"
+    assert by_disease.n_credible_sets == 2
+    assert len(by_disease.loci) == 1
+    none = tools.gwas_evidence_for_target("GENE9")
+    assert (none.n_credible_sets, none.loci) == (0, [])
+
+
+# -- DepMap -----------------------------------------------------------------
+
+
+def test_gene_effect_by_tissue(tools: TargetBenchTools) -> None:
+    result = tools.gene_effect_by_tissue("GENE1")
+    assert result.screened
+    assert "DepMap" in result.source
+    blood, lung = result.tissues
+    assert blood.tissue == "blood"
+    assert (blood.n_cell_lines, blood.min_gene_effect) == (2, -1.5)
+    assert blood.mean_gene_effect == pytest.approx(-1.35)
+    assert blood.frac_strong_dependency == 1.0
+    assert (lung.tissue, lung.frac_strong_dependency) == ("lung", 0.0)
+    absent = tools.gene_effect_by_tissue("GENE9")
+    assert (absent.screened, absent.tissues) == (False, [])
+
+
+def test_common_essential_genes_in(tools: TargetBenchTools) -> None:
+    result = tools.common_essential_genes_in("Blood")
+    assert result.tissue == "blood"
+    assert result.n_cell_lines == 2
+    assert [g.symbol for g in result.genes] == ["GENE1"]
+    assert result.n_genes == 1
+    none = tools.common_essential_genes_in("lung")
+    assert (none.n_genes, none.genes) == (0, [])
+    assert tools.common_essential_genes_in("blood", min_fraction=0.0).n_genes == 2
+    assert tools.tissues() == ["blood", "lung"]
+    with pytest.raises(NotFoundError, match="valid: blood, lung"):
+        tools.common_essential_genes_in("brain")
+
+
+# -- Perturb-seq ------------------------------------------------------------
+
+
+def test_perturbation_effects(tools: TargetBenchTools) -> None:
+    result = tools.perturbation_effects("GENE1", k=3)
+    assert result.cell_line == "K562"
+    assert result.source == "Synthetic screens (figshare 1 v1)"
+    # The strongest knockdown is the primary perturbation.
+    assert result.perturbation_id == f"1_GENE1_P1_{G1}"
+    assert result.other_perturbations == [f"2_GENE1_P2_{G1}"]
+    assert (result.n_cells, result.knockdown_fold, result.n_de_genes) == (50, 0.1, 300)
+    assert result.n_readouts == 9  # the column with +inf is dropped
+    assert [e.rank for e in result.effects] == [1, 2, 3]
+    first = result.effects[0]
+    assert (first.symbol, first.target_id) == ("GENE1", G1)
+    assert first.z == result.on_target_z
+    assert first.z < 0
+    assert abs(result.effects[0].z) >= abs(result.effects[1].z)
+    assert result.effects[1].target_id is None  # readout not in Open Targets
+    rpe1 = tools.perturbation_effects("GENE2", cell_line="rpe1")
+    assert rpe1.cell_line == "RPE1"
+    assert rpe1.n_cells is None
+    assert len(rpe1.effects) == 4
+
+
+def test_perturbation_effects_maps_missing_ensembl_by_symbol(
+    tools: TargetBenchTools,
+) -> None:
+    result = tools.perturbation_effects("FAMOUS")
+    assert result.target_id == synthetic.FAMOUS
+    assert result.on_target_z is None
+
+
+def test_perturbation_neighbors(tools: TargetBenchTools) -> None:
+    result = tools.perturbation_neighbors("GENE1", k=2)
+    assert [n.symbol for n in result.neighbors][0] == "GENE2"
+    assert result.neighbors[0].pearson_r > 0.9
+    assert result.neighbors[0].target_id == synthetic.gene_id(2)
+    assert result.n_de_genes == 300
+    gene3 = tools.perturbation_neighbors("GENE3")
+    assert gene3.neighbors[0].symbol == "GENE4"
+    assert len(gene3.neighbors) == 4  # five primary perturbations in K562
+    assert tools.cell_lines() == ["K562", "RPE1"]
+    with pytest.raises(ValueError, match="k must be between 1 and 20"):
+        tools.perturbation_neighbors("GENE1", k=21)
+
+
+def test_perturbation_errors(tools: TargetBenchTools) -> None:
+    with pytest.raises(NotFoundError, match="valid: K562, RPE1"):
+        tools.perturbation_effects("GENE1", cell_line="HeLa")
+    with pytest.raises(NotFoundError, match="perturbed in: RPE1"):
+        tools.perturbation_effects("GENE5")
+    with pytest.raises(NotFoundError, match="not perturbed in any screen"):
+        tools.perturbation_neighbors("GENE9")
+    with pytest.raises(NotFoundError, match="search_target"):
+        tools.perturbation_effects("NOPE")
+
+
+def test_mcp_server_calls_evidence_tools(tools: TargetBenchTools) -> None:
+    server = build_server(tools)
+    _, loci = _call(server, "gwas_loci_for_disease", {"disease": D1, "k": 1})
+    assert loci["loci"][0]["top_gene_symbol"] == "GENE3"
+    _, genes = _call(server, "l2g_top_genes", {"disease": D1, "min_score": 0.8})
+    assert [g["symbol"] for g in genes["genes"]] == ["GENE3"]
+    _, effects = _call(server, "perturbation_effects", {"target": "GENE3", "k": 2})
+    assert effects["release"] == synthetic.RELEASE
+    assert len(effects["effects"]) == 2
+    listed = {t.name: t for t in asyncio.run(server.list_tools())}
+    neighbors_k = listed["perturbation_neighbors"].inputSchema["properties"]["k"]
+    assert neighbors_k["maximum"] == 20

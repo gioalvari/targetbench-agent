@@ -83,3 +83,43 @@ def test_rebuild_replaces_store(raw_root: Path, tmp_path: Path) -> None:
     assert db.release == synthetic.RELEASE
     db.close()
     assert not out.with_name(out.name + ".tmp").exists()
+
+
+def test_gwas_tables_keep_only_gwas(store: Store) -> None:
+    assert store.rows("SELECT study_id FROM gwas_study ORDER BY 1") == [
+        (synthetic.GWAS_STUDY,),
+        (synthetic.GWAS_STUDY_2,),
+    ]
+    sets = store.rows("SELECT study_locus_id FROM gwas_credible_set ORDER BY 1")
+    assert [s for (s,) in sets] == ["cs01", "cs02", "cs03", "cs04"]
+    assert store.one("SELECT count(*) FROM gwas_l2g WHERE study_locus_id = 'cs05'") == (
+        0,
+    )
+
+
+def test_gwas_credible_set_columns(store: Store) -> None:
+    row = store.one(
+        "SELECT position, neg_log10_p, top_target_id, top_l2g_score "
+        "FROM gwas_credible_set WHERE study_locus_id = 'cs02'"
+    )
+    assert row == (2000, pytest.approx(8.30103), synthetic.gene_id(5), 0.7)
+
+
+def test_meta_records_source_versions(store: Store) -> None:
+    assert store.meta["perturbseq_source"] == synthetic.FIGSHARE.citation
+    assert "target_essentiality" in store.meta["depmap_source"]
+
+
+def test_perturb_target_mapping(store: Store) -> None:
+    row = store.one("SELECT target_id FROM perturb_meta WHERE gene_symbol = 'FAMOUS'")
+    assert row == (synthetic.FAMOUS,)
+    assert store.one(
+        "SELECT count(*) FROM perturb_effect WHERE readout_target_id IS NULL"
+    ) == (len(synthetic.K562_PERTURBATIONS) - 2,)  # NOTINOT, one per profile
+
+
+def test_missing_screen_raises(raw_root: Path, tmp_path: Path) -> None:
+    config = synthetic.config()
+    config.figshare[0].files[0].name = "absent.h5ad"
+    with pytest.raises(FileNotFoundError, match="tbench fetch --dataset screens"):
+        build_store(config, raw_root, tmp_path / "x.duckdb")

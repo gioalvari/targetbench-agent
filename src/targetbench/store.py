@@ -40,7 +40,42 @@ numbers. Tables:
     ``frac_strong_dependency`` (share of cell lines with Chronos gene effect
     <= -1).
 ``essentiality_by_tissue``
-    ``target_id``, ``tissue``, ``n_cell_lines``, ``mean_gene_effect``.
+    ``target_id``, ``tissue``, ``n_cell_lines``, ``mean_gene_effect``,
+    ``min_gene_effect``, ``frac_strong_dependency``.
+``gwas_study``
+    GWAS studies only (no QTL): ``study_id``, ``trait``, ``disease_ids``,
+    ``pubmed_id``, ``first_author``, ``publication_date``, ``n_samples``,
+    ``n_cases``, ``n_controls``, ``has_sumstats``, ``project_id``.
+``gwas_study_disease``
+    ``study_id``, ``disease_id`` (one row per mapped disease; not propagated
+    through the ontology).
+``gwas_credible_set``
+    One row per GWAS credible set (study-locus): ``study_locus_id``,
+    ``study_id``, ``lead_variant_id`` (``chr_pos_ref_alt``, GRCh38),
+    ``chromosome``, ``position``, ``locus_start``, ``locus_end``,
+    ``fine_mapping_method``, ``confidence``, ``p_value_mantissa``,
+    ``p_value_exponent``, ``neg_log10_p``, ``beta`` (smallest-p variant of the
+    set, from ``credible_set_stats``), ``n_variants``, ``top_target_id``,
+    ``top_l2g_score`` (gene with the highest L2G score).
+``gwas_l2g``
+    Locus-to-gene scores of GWAS credible sets (>= 0.05 as published):
+    ``study_locus_id``, ``target_id``, ``score``.
+``perturb_meta``
+    One row per targeting Perturb-seq perturbation (Replogle et al. 2022):
+    ``cell_line``, ``perturbation_id``, ``target_id`` (Open Targets id, by
+    Ensembl id then unique symbol), ``gene_symbol``, ``ensembl_id``,
+    ``transcript``, ``n_cells``, ``knockdown_fold`` (target expression vs
+    controls), ``baseline_expr``, ``on_target_z``, ``n_de_genes``,
+    ``energy_test_p``, ``is_primary`` (one per gene and cell line),
+    ``n_readouts``.
+``perturb_effect``
+    Top 50 readout genes per perturbation by ``|z|``: ``cell_line``,
+    ``perturbation_id``, ``rank``, ``readout_id``, ``readout_symbol``,
+    ``readout_target_id``, ``z``.
+``perturb_neighbors``
+    Top 20 primary perturbations by Pearson correlation of the profiles:
+    ``cell_line``, ``perturbation_id``, ``rank``, ``neighbor_id``,
+    ``pearson_r``.
 """
 
 from datetime import UTC, datetime
@@ -48,7 +83,9 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import pandas as pd
 
+from targetbench.data.perturbseq import summarise_screen
 from targetbench.data.snapshot import SnapshotConfig, dataset_dir
 from targetbench.logging import get_logger
 
@@ -63,6 +100,10 @@ REQUIRED_DATASETS = (
     "drug_mechanism_of_action",
     "drug_molecule",
     "target_essentiality",
+    "study",
+    "credible_set",
+    "l2g_prediction",
+    "credible_set_stats",
 )
 CLINICAL_CATEGORIES = ("Approved Drug", "Advanced Clinical", "Phase 1 Clinical")
 # Chronos gene effect at or below -1 is a strong dependency (the median effect
@@ -80,7 +121,32 @@ TABLES = (
     "mechanisms",
     "essentiality",
     "essentiality_by_tissue",
+    "gwas_study",
+    "gwas_study_disease",
+    "gwas_credible_set",
+    "gwas_l2g",
+    "perturb_meta",
+    "perturb_effect",
+    "perturb_neighbors",
 )
+# Raw Perturb-seq summaries, inserted from pandas before target mapping.
+_PERTURB_STAGING = {
+    "meta": """
+        cell_line VARCHAR, perturbation_id VARCHAR, gene_symbol VARCHAR,
+        ensembl_id VARCHAR, transcript VARCHAR, n_cells BIGINT,
+        knockdown_fold DOUBLE, baseline_expr DOUBLE, on_target_z DOUBLE,
+        n_de_genes BIGINT, energy_test_p DOUBLE, is_primary BOOLEAN,
+        n_readouts BIGINT
+    """,
+    "effect": """
+        cell_line VARCHAR, perturbation_id VARCHAR, rank INTEGER,
+        readout_id VARCHAR, readout_symbol VARCHAR, z DOUBLE
+    """,
+    "neighbors": """
+        cell_line VARCHAR, perturbation_id VARCHAR, rank INTEGER,
+        neighbor_id VARCHAR, pearson_r DOUBLE
+    """,
+}
 
 
 def _glob(raw_root: Path, config: SnapshotConfig, dataset: str) -> str:
@@ -232,7 +298,156 @@ def _statements(src: dict[str, str]) -> list[str]:
         ORDER BY target_id, drug_id, mechanism_of_action
         """,
         *_essentiality_sql(src["target_essentiality"]),
+        *_gwas_sql(src),
     ]
+
+
+def _gwas_sql(src: dict[str, str]) -> list[str]:
+    """Return the SQL building the GWAS study, credible set and L2G tables."""
+    return [
+        f"""
+        CREATE TABLE gwas_study AS
+        SELECT
+            studyId AS study_id,
+            traitFromSource AS trait,
+            list_sort(coalesce(diseaseIds, [])) AS disease_ids,
+            pubmedId AS pubmed_id,
+            publicationFirstAuthor AS first_author,
+            publicationDate AS publication_date,
+            nSamples AS n_samples,
+            nCases AS n_cases,
+            nControls AS n_controls,
+            hasSumstats AS has_sumstats,
+            projectId AS project_id
+        FROM read_parquet('{src["study"]}')
+        WHERE studyType = 'gwas'
+        ORDER BY study_id
+        """,
+        """
+        CREATE TABLE gwas_study_disease AS
+        SELECT DISTINCT study_id, unnest(disease_ids) AS disease_id
+        FROM gwas_study
+        ORDER BY disease_id, study_id
+        """,
+        f"""
+        CREATE TEMP TABLE _gwas_sets AS
+        SELECT c.*
+        FROM read_parquet('{src["credible_set"]}') AS c
+        JOIN gwas_study AS s ON s.study_id = c.studyId
+        WHERE c.studyType = 'gwas'
+        """,
+        f"""
+        CREATE TABLE gwas_l2g AS
+        SELECT l.credibleSetId AS study_locus_id, l.geneId AS target_id, l.score
+        FROM read_parquet('{src["l2g_prediction"]}') AS l
+        SEMI JOIN _gwas_sets AS c ON c.id = l.credibleSetId
+        ORDER BY study_locus_id, score DESC, target_id
+        """,
+        f"""
+        CREATE TABLE gwas_credible_set AS
+        WITH top AS (
+            SELECT study_locus_id, target_id, score
+            FROM gwas_l2g
+            QUALIFY row_number() OVER (
+                PARTITION BY study_locus_id ORDER BY score DESC, target_id
+            ) = 1
+        )
+        SELECT
+            c.id AS study_locus_id,
+            c.studyId AS study_id,
+            c.leadVariantId AS lead_variant_id,
+            c.chromosome,
+            TRY_CAST(split_part(c.leadVariantId, '_', 2) AS BIGINT) AS position,
+            c.locusStart AS locus_start,
+            c.locusEnd AS locus_end,
+            c.fineMappingMethod AS fine_mapping_method,
+            c.confidence,
+            s.pValueMantissa AS p_value_mantissa,
+            s.pValueExponent AS p_value_exponent,
+            s.negLog10P AS neg_log10_p,
+            s.beta,
+            s.nVariants AS n_variants,
+            top.target_id AS top_target_id,
+            top.score AS top_l2g_score
+        FROM _gwas_sets AS c
+        LEFT JOIN read_parquet('{src["credible_set_stats"]}') AS s
+            ON s.credibleSetId = c.id
+        LEFT JOIN top ON top.study_locus_id = c.id
+        ORDER BY study_id, study_locus_id
+        """,
+        "DROP TABLE _gwas_sets",
+    ]
+
+
+def _perturb_sql() -> list[str]:
+    """Return the SQL mapping staged Perturb-seq summaries to targets."""
+    return [
+        """
+        CREATE TABLE perturb_meta AS
+        WITH unique_symbol AS (
+            SELECT symbol, min(id) AS id FROM targets
+            GROUP BY symbol HAVING count(*) = 1
+        )
+        SELECT
+            m.cell_line,
+            m.perturbation_id,
+            coalesce(t.id, u.id) AS target_id,
+            m.* EXCLUDE (cell_line, perturbation_id)
+        FROM _perturb_meta AS m
+        LEFT JOIN targets AS t ON t.id = m.ensembl_id
+        LEFT JOIN unique_symbol AS u ON u.symbol = m.gene_symbol
+        ORDER BY cell_line, perturbation_id
+        """,
+        """
+        CREATE TABLE perturb_effect AS
+        SELECT e.* EXCLUDE (z), t.id AS readout_target_id, e.z
+        FROM _perturb_effect AS e
+        LEFT JOIN targets AS t ON t.id = e.readout_id
+        ORDER BY cell_line, perturbation_id, rank
+        """,
+        """
+        CREATE TABLE perturb_neighbors AS
+        SELECT * FROM _perturb_neighbors
+        ORDER BY cell_line, perturbation_id, rank
+        """,
+        "DROP TABLE _perturb_meta",
+        "DROP TABLE _perturb_effect",
+        "DROP TABLE _perturb_neighbors",
+    ]
+
+
+def _screens(config: SnapshotConfig, raw_root: Path) -> list[tuple[Path, str]]:
+    """Return the Perturb-seq ``.h5ad`` files and cell lines of the config."""
+    screens = []
+    for source in config.figshare:
+        for item in source.files:
+            if item.cell_line is None:
+                continue
+            path = raw_root / source.directory / item.name
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"{path} not found; run `tbench fetch --dataset {source.name}`"
+                )
+            screens.append((path, item.cell_line))
+    return screens
+
+
+def _load_perturbseq(
+    con: duckdb.DuckDBPyConnection, screens: list[tuple[Path, str]]
+) -> None:
+    """Summarise every screen into staging tables, then map to targets."""
+    for name, columns in _PERTURB_STAGING.items():
+        con.execute(f"CREATE TEMP TABLE _perturb_{name} ({columns})")
+    for path, cell_line in screens:
+        frames = dict(
+            zip(_PERTURB_STAGING, summarise_screen(path, cell_line), strict=True)
+        )
+        for name, frame in frames.items():
+            con.register("_frame", pd.DataFrame(frame))
+            con.execute(f"INSERT INTO _perturb_{name} BY NAME SELECT * FROM _frame")
+            con.unregister("_frame")
+    for sql in _perturb_sql():
+        con.execute(sql)
 
 
 def _essentiality_sql(glob: str) -> list[str]:
@@ -284,19 +499,47 @@ def _essentiality_sql(glob: str) -> list[str]:
         LEFT JOIN stats AS s ON s.target_id = e.targetId
         ORDER BY target_id
         """,
-        """
+        f"""
         CREATE TABLE essentiality_by_tissue AS
         SELECT
             target_id,
             tissue,
             count(gene_effect) AS n_cell_lines,
-            avg(gene_effect) AS mean_gene_effect
+            avg(gene_effect) AS mean_gene_effect,
+            min(gene_effect) AS min_gene_effect,
+            avg((gene_effect <= {STRONG_EFFECT})::INTEGER)
+                AS frac_strong_dependency
         FROM _screens
         GROUP BY target_id, tissue
         ORDER BY target_id, tissue
         """,
         "DROP TABLE _screens",
     ]
+
+
+def source_versions(config: SnapshotConfig) -> dict[str, str]:
+    """Describe the source and version behind each evidence family.
+
+    Parameters
+    ----------
+    config : SnapshotConfig
+        Snapshot configuration.
+
+    Returns
+    -------
+    dict[str, str]
+        ``gwas_source``, ``depmap_source`` and ``perturbseq_source`` strings
+        stored in ``meta`` and repeated in tool outputs.
+    """
+    ot = f"Open Targets Platform {config.release}"
+    perturb = "; ".join(s.citation for s in config.figshare) or "not loaded"
+    return {
+        "gwas_source": f"{ot} study, credible_set, l2g_prediction (CC0 1.0)",
+        "depmap_source": (
+            f"DepMap CRISPR (Chronos) via {ot} target_essentiality (CC0 1.0)"
+        ),
+        "perturbseq_source": perturb,
+    }
 
 
 def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
@@ -320,6 +563,7 @@ def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
         ``out``.
     """
     src = {name: _glob(raw_root, config, name) for name in REQUIRED_DATASETS}
+    screens = _screens(config, raw_root)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     tmp.unlink(missing_ok=True)
@@ -332,10 +576,12 @@ def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
                 ("source", config.source),
                 ("release", config.release),
                 ("built_at", datetime.now(UTC).isoformat(timespec="seconds")),
+                *source_versions(config).items(),
             ],
         )
         for sql in _statements(src):
             con.execute(sql)
+        _load_perturbseq(con, screens)
         for table in TABLES:
             (count,) = _one(con, f"SELECT count(*) FROM {table}")
             logger.info("%s: %d rows", table, count)
@@ -371,6 +617,8 @@ class Store:
         Snapshot release identifier (from the ``meta`` table).
     source : str
         Data source name.
+    meta : dict[str, str]
+        Every ``meta`` key (release, build time, per-source versions).
     """
 
     def __init__(self, path: Path) -> None:
@@ -379,6 +627,7 @@ class Store:
         self.path = path
         self._con = duckdb.connect(str(path), read_only=True)
         meta = dict(self._con.execute("SELECT key, value FROM meta").fetchall())
+        self.meta: dict[str, str] = meta
         self.release: str = meta["release"]
         self.source: str = meta["source"]
 

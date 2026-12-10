@@ -26,12 +26,22 @@ TOOL_NAMES = (
     "association_score",
     "known_drugs_for_target",
     "essentiality",
+    "gene_effect_by_tissue",
+    "common_essential_genes_in",
+    "gwas_loci_for_disease",
+    "l2g_top_genes",
+    "gwas_evidence_for_target",
+    "perturbation_effects",
+    "perturbation_neighbors",
 )
 INSTRUCTIONS = (
     "Drug-target discovery tools over a frozen Open Targets Platform snapshot "
-    "(release {release}). Resolve free-text names with search_target / "
-    "search_disease first, then query by id. Association scores are direct "
-    "(not propagated through the ontology) and lie in [0, 1]."
+    "(release {release}): associations, tractability, drugs, DepMap "
+    "essentiality, GWAS credible sets with locus-to-gene (L2G) scores, and "
+    "Perturb-seq knockdown profiles (Replogle et al. 2022, K562 and RPE1). "
+    "Resolve free-text names with search_target / search_disease first, then "
+    "query by id. Association scores are direct (not propagated through the "
+    "ontology) and lie in [0, 1]. Every output carries its release and source."
 )
 
 
