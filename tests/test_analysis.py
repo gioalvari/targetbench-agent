@@ -9,6 +9,7 @@ import pytest
 
 from targetbench import analysis as an
 from targetbench.eval import RECORDS_NAME, RUN_NAME, QuestionRecord
+from targetbench.trace import AgentTurn, ToolStep
 
 
 def test_wilson() -> None:
@@ -85,13 +86,15 @@ def _record(i: int, correct: bool, **kwargs: Any) -> QuestionRecord:
     return QuestionRecord.model_validate(base)
 
 
-def _write_run(root: Path, run_id: str, records: list[QuestionRecord]) -> Path:
+def _write_run(
+    root: Path, run_id: str, records: list[QuestionRecord], condition: str = "llm_only"
+) -> Path:
     run_dir = root / run_id
     run_dir.mkdir(parents=True)
     meta = {
         "run_id": run_id,
         "model": {"id": "m", "provider": "openrouter"},
-        "condition": "llm_only",
+        "condition": condition,
         "split": "dev",
     }
     (run_dir / RUN_NAME).write_text(json.dumps(meta))
@@ -154,3 +157,80 @@ def test_compare_and_report(tmp_path: Path) -> None:
     empty = an.load_run(_write_run(tmp_path, "c", [_record(99, True)]))
     with pytest.raises(ValueError, match="share no question"):
         an.compare_runs(run_a, empty)
+
+
+def _step(status: str, counted: bool = True, truncated: bool = False) -> ToolStep:
+    return ToolStep.model_validate(
+        {
+            "turn": 0,
+            "call_id": "c",
+            "tool": "association_score",
+            "status": status,
+            "counted": counted,
+            "truncated": truncated,
+        }
+    )
+
+
+def test_agent_stats_and_condition_table(tmp_path: Path) -> None:
+    turns = [AgentTurn(turn=0, with_tools=True), AgentTurn(turn=1, with_tools=True)]
+    agent = [
+        _record(
+            i,
+            i < 7,
+            condition="agent",
+            tool_calls=calls,
+            tool_errors=errors,
+            budget_exhausted=calls == 12,
+            tool_path_covered=covered,
+            trace=[_step("ok", truncated=i == 0)]
+            + [_step("tool_error")] * errors
+            + ([_step("over_budget", counted=False)] if calls == 12 else []),
+            turns=turns,
+        )
+        for i, (calls, errors, covered) in enumerate(
+            [(1, 0, True)] * 6
+            + [(12, 2, True), (0, 0, False), (3, 1, False)] * 1
+            + [(2, 0, True)]
+        )
+    ]
+    stats = an.AgentStats.of(agent)
+    assert stats is not None and stats.n == 10
+    assert stats.tool_calls == 6 + 12 + 0 + 3 + 2 and stats.max_calls == 12
+    assert stats.mean_calls == pytest.approx(2.3) and stats.median_calls == 1
+    assert stats.no_calls == 1 and stats.budget_exhausted == 1
+    assert stats.tool_errors == 3 and stats.error_rate == pytest.approx(3 / 23)
+    assert stats.error_kinds == {"over_budget": 1, "tool_error": 3}
+    assert stats.truncated == 1 and stats.mean_turns == 2
+    assert stats.path_covered == 8 and stats.accuracy_covered.correct == 7
+    assert stats.accuracy_not_covered.n == 2
+    assert an.AgentStats.of([_record(0, True)]) is None
+    none = an.AgentStats.of([_record(0, True, trace=[], tool_calls=0)])
+    assert none is not None and math.isnan(none.error_rate)
+
+    runs = [
+        an.load_run(
+            _write_run(tmp_path, "llm", [_record(i, i < 2) for i in range(10)])
+        ),
+        an.load_run(
+            _write_run(
+                tmp_path,
+                "rag",
+                [_record(i, i < 5, condition="rag") for i in range(10)],
+                "rag",
+            )
+        ),
+        an.load_run(_write_run(tmp_path, "agent", agent, "agent")),
+    ]
+    summary = an.summarize(runs[2])
+    assert set(summary.agent) == {"datatype_score", "compare_overall", "all"}
+    text = an.format_report(runs)
+    assert "## Agent diagnostics" in text and "### agent" in text
+    assert "3/23 (13%)" in text and "over_budget 1, tool_error 3" in text
+    table = text.split("## Conditions compared: m on dev")[1]
+    assert "| template | llm_only | rag | agent |" in table
+    assert "| **overall** | 2/10 20%" in table
+    assert "McNemar agent vs rag: 10 pairs, only agent correct 2" in table
+    assert "McNemar rag vs llm_only" in table and "descriptive" in table
+    single = an.format_report(runs[:1])
+    assert "Conditions compared" not in single and "Agent diagnostics" not in single
