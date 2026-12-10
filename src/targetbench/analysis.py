@@ -364,6 +364,47 @@ class Accuracy(BaseModel):
         )
 
 
+class EvidenceRecall(BaseModel):
+    """Retrieval diagnostics of a group of RAG records (dev only).
+
+    Attributes
+    ----------
+    n : int
+        Records with diagnostics.
+    hits : int
+        Records whose retrieved cards hold all the needed evidence.
+    mean_fraction : float
+        Mean share of the needed evidence retrieved.
+    """
+
+    n: int
+    hits: int
+    mean_fraction: float
+
+    @classmethod
+    def of(cls, records: Sequence[QuestionRecord]) -> "EvidenceRecall | None":
+        """Diagnostics of the records that have them.
+
+        Parameters
+        ----------
+        records : Sequence[QuestionRecord]
+            Records of the group.
+
+        Returns
+        -------
+        EvidenceRecall or None
+            ``None`` when no record has diagnostics.
+        """
+        found = [r for r in records if r.evidence_hit is not None]
+        if not found:
+            return None
+        return cls(
+            n=len(found),
+            hits=sum(bool(r.evidence_hit) for r in found),
+            mean_fraction=sum(r.evidence_recall or 0.0 for r in found) / len(found),
+        )
+
+
 class RunSummary(BaseModel):
     """Metrics of one run (PROTOCOL.md section 6).
 
@@ -396,6 +437,10 @@ class RunSummary(BaseModel):
         Total tokens and wall-clock seconds per correct answer.
     latency_median, latency_p90, latency_total : float
         Seconds per question.
+    evidence : dict[str, EvidenceRecall]
+        Retrieval diagnostics per template plus ``all`` (RAG on dev only).
+    retrieval_median : float or None
+        Median seconds spent retrieving (RAG only).
     """
 
     run_id: str
@@ -425,6 +470,8 @@ class RunSummary(BaseModel):
     latency_median: float
     latency_p90: float
     latency_total: float
+    evidence: dict[str, EvidenceRecall] = {}
+    retrieval_median: float | None = None
 
 
 def _per_correct(total: float, correct: int) -> float:
@@ -470,6 +517,15 @@ def summarize(run: Run) -> RunSummary:
     latencies = [r.latency_s for r in records]
     tokens = sum(r.prompt_tokens + r.completion_tokens for r in records)
     model = run.meta.get("model") or {}
+    evidence = {
+        t: e
+        for t, e in [
+            *((t, EvidenceRecall.of(by_template[t])) for t in template_order),
+            ("all", EvidenceRecall.of(records)),
+        ]
+        if e is not None
+    }
+    retrieval = [r.retrieval_s for r in records if r.retrieval_s is not None]
     return RunSummary(
         run_id=run.run_id,
         model_id=str(model.get("id", "")),
@@ -498,6 +554,8 @@ def summarize(run: Run) -> RunSummary:
         latency_median=quantile(latencies, 0.5),
         latency_p90=quantile(latencies, 0.9),
         latency_total=sum(latencies),
+        evidence=evidence,
+        retrieval_median=quantile(retrieval, 0.5) if retrieval else None,
     )
 
 
@@ -586,6 +644,15 @@ def _acc(acc: Accuracy | None) -> str:
     )
 
 
+def _evidence(found: EvidenceRecall | None) -> str:
+    if found is None:
+        return "-"
+    return (
+        f"{found.hits}/{found.n} {_pct(found.hits / found.n)} "
+        f"(mean {_pct(found.mean_fraction)})"
+    )
+
+
 def _num(value: float | None, fmt: str = ".3f") -> str:
     if value is None or math.isnan(value):
         return "-"
@@ -670,6 +737,25 @@ def format_report(runs: Sequence[Run]) -> str:
             for s in summaries
         ],
     )
+    if any(s.evidence for s in summaries):
+        lines += [
+            "",
+            "## Retrieval diagnostics (RAG, dev only)",
+            "",
+            "Evidence recall@10: questions whose retrieved cards hold all the "
+            "evidence they need, and the mean share of it retrieved.",
+            "",
+        ]
+        rows = list(dict.fromkeys(t for s in summaries for t in s.evidence))
+        lines += _table(
+            ["template", *ids],
+            [[t, *(_evidence(s.evidence.get(t)) for s in summaries)] for t in rows],
+        )
+        lines += [""] + [
+            f"- {s.run_id}: median retrieval {_num(s.retrieval_median, '.2f')} s"
+            for s in summaries
+            if s.retrieval_median is not None
+        ]
     if any(s.logprob_n for s in summaries):
         lines += ["", "## Calibration on answer-token probability (exploratory)", ""]
         lines += _table(

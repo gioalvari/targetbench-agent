@@ -58,7 +58,9 @@ class FakeClient:
         self.calls.append(
             {"messages": list(messages), "max_tokens": max_tokens, "seed": seed}
         )
-        text = self.reply(self.questions[messages[-1]["content"]])
+        # RAG puts the retrieved context before the question.
+        prompt = messages[-1]["content"].rsplit("\n\nQuestion: ", 1)[-1]
+        text = self.reply(self.questions[prompt])
         if text == "RAISE":
             raise LLMError("HTTP 503 forever", retries=5)
         return ChatResult(
@@ -174,10 +176,11 @@ def test_select_questions_round_robin() -> None:
     assert len(ev.select_questions(questions, 5)) == 5
 
 
-def test_conditions_registry() -> None:
+def test_conditions_registry(tmp_path: Path) -> None:
     assert isinstance(ev.get_condition("llm_only"), ev.LLMOnly)
-    with pytest.raises(NotImplementedError, match="S5"):
-        ev.get_condition("rag")
+    assert ev.get_condition("llm_only").settings() == {}
+    with pytest.raises(FileNotFoundError, match="build-index"):
+        ev.get_condition("rag", index_dir=tmp_path)
     with pytest.raises(NotImplementedError, match="S6"):
         ev.get_condition("agent")
     with pytest.raises(ValueError, match="Unknown condition"):

@@ -12,14 +12,16 @@ with :func:`targetbench.scoring.score_answer`; a reply without a JSON object
 holding an ``answer`` key is wrong and its confidence is recorded as missing
 (PROTOCOL.md sections 6 and 8).
 
-Conditions: ``llm_only`` (no tools, no retrieval); ``rag`` and ``agent`` are
-registered and implemented in S5 and S6.
+Conditions: ``llm_only`` (no tools, no retrieval); ``rag`` (hybrid retrieval
+of 10 cards from :mod:`targetbench.rag`, injected before the question in the
+user turn); ``agent`` is registered and implemented in S6.
 """
 
 import json
 import math
 import platform
 import re
+import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -46,8 +48,12 @@ from targetbench.llm import (
     make_client,
 )
 from targetbench.logging import get_logger
+from targetbench.paths import default_rag_dir
 from targetbench.provenance import git_state
 from targetbench.questions import Question
+from targetbench.rag.diagnostics import evidence_recall
+from targetbench.rag.embed import Embedder
+from targetbench.rag.index import HybridRetriever, RetrievedCard
 from targetbench.scoring import score_answer
 
 logger = get_logger(__name__)
@@ -311,6 +317,10 @@ class Attempt(BaseModel):
         Logprobs of the final reply.
     error : str or None
         API / transport failure that ended the attempt.
+    retrieved : list[RetrievedCard] or None
+        Cards injected into the prompt (RAG only).
+    retrieval_s : float or None
+        Seconds spent retrieving (RAG only; included in ``latency_s``).
     """
 
     text: str = ""
@@ -326,6 +336,8 @@ class Attempt(BaseModel):
     finish_reason: str = ""
     logprobs: list[TokenLogprob] | None = None
     error: str | None = None
+    retrieved: list[RetrievedCard] | None = None
+    retrieval_s: float | None = None
 
 
 class Condition:
@@ -366,6 +378,82 @@ class Condition:
         """Answer one question (implemented by subclasses)."""
         raise NotImplementedError  # pragma: no cover
 
+    def settings(self) -> dict[str, Any]:
+        """Condition settings recorded in ``run.json`` (empty by default).
+
+        Returns
+        -------
+        dict
+            Settings that identify the condition beyond its name.
+        """
+        return {}
+
+    def evidence(
+        self, question: Question, retrieved: Sequence[RetrievedCard]
+    ) -> tuple[float, bool] | None:
+        """Retrieval diagnostics of one question (``None`` by default).
+
+        Parameters
+        ----------
+        question : Question
+            Benchmark question.
+        retrieved : Sequence[RetrievedCard]
+            Cards retrieved for it.
+
+        Returns
+        -------
+        tuple[float, bool] or None
+            Fraction of evidence retrieved and whether all of it was.
+        """
+        return None
+
+    def close(self) -> None:
+        """Release resources held by the condition."""
+
+    @staticmethod
+    def ask(
+        messages: list[Message], client: ChatClient, config: ModelConfig
+    ) -> Attempt:
+        """Send one request and wrap the reply as an attempt.
+
+        Parameters
+        ----------
+        messages : list[Message]
+            Conversation.
+        client : ChatClient
+            Model client.
+        config : ModelConfig
+            Generation settings.
+
+        Returns
+        -------
+        Attempt
+            Reply and accounting, or the error that ended the request.
+        """
+        try:
+            result = client.chat(
+                messages,
+                max_tokens=config.max_tokens,
+                temperature=config.temperature,
+                seed=config.seed,
+                logprobs=config.logprobs,
+            )
+        except LLMError as exc:
+            return Attempt(n_requests=1, retries=exc.retries, error=str(exc))
+        return Attempt(
+            text=result.text,
+            reasoning=result.reasoning,
+            usage=result.usage,
+            cost_usd=result.cost_usd,
+            latency_s=result.latency_s,
+            n_requests=1,
+            retries=result.retries,
+            served_model=result.model,
+            served_provider=result.provider,
+            finish_reason=result.finish_reason,
+            logprobs=result.logprobs,
+        )
+
 
 class LLMOnly(Condition):
     """One request, no tools and no retrieval."""
@@ -393,53 +481,154 @@ class LLMOnly(Condition):
         Attempt
             Reply and accounting, or the error that ended the request.
         """
-        try:
-            result = client.chat(
-                self.messages(question),
-                max_tokens=config.max_tokens,
-                temperature=config.temperature,
-                seed=config.seed,
-                logprobs=config.logprobs,
-            )
-        except LLMError as exc:
-            return Attempt(n_requests=1, retries=exc.retries, error=str(exc))
-        return Attempt(
-            text=result.text,
-            reasoning=result.reasoning,
-            usage=result.usage,
-            cost_usd=result.cost_usd,
-            latency_s=result.latency_s,
-            n_requests=1,
-            retries=result.retries,
-            served_model=result.model,
-            served_provider=result.provider,
-            finish_reason=result.finish_reason,
-            logprobs=result.logprobs,
+        return self.ask(self.messages(question), client, config)
+
+
+def rag_user_message(prompt: str, contexts: Sequence[str]) -> str:
+    """User turn of the RAG condition: numbered cards, then the question.
+
+    Parameters
+    ----------
+    prompt : str
+        Question prompt (verbatim).
+    contexts : Sequence[str]
+        Card texts, best first.
+
+    Returns
+    -------
+    str
+        ``Context:`` block followed by ``Question: <prompt>``.
+    """
+    blocks = "\n\n".join(f"[{i}] {text}" for i, text in enumerate(contexts, 1))
+    return f"Context:\n{blocks}\n\nQuestion: {prompt}"
+
+
+class RAG(Condition):
+    """One retrieval with the question as the query, then one request.
+
+    Parameters
+    ----------
+    index_dir : Path or None
+        RAG index directory (default ``data/rag``).
+    embedder : Embedder or None
+        Query embedder (default: the index's Ollama model).
+    retriever : HybridRetriever or None
+        Ready retriever (overrides ``index_dir`` and ``embedder``).
+    """
+
+    def __init__(
+        self,
+        index_dir: Path | None = None,
+        embedder: Embedder | None = None,
+        retriever: HybridRetriever | None = None,
+    ) -> None:
+        """Load the index and use the ``rag`` system prompt."""
+        super().__init__("rag")
+        self.retriever = retriever or HybridRetriever(
+            index_dir or default_rag_dir(), embedder
         )
 
+    def answer(
+        self, question: Question, client: ChatClient, config: ModelConfig
+    ) -> Attempt:
+        """Retrieve cards for the question, then ask the model once.
 
-def _rag() -> Condition:
-    raise NotImplementedError("The rag condition is implemented in S5")
+        Parameters
+        ----------
+        question : Question
+            Benchmark question.
+        client : ChatClient
+            Model client.
+        config : ModelConfig
+            Generation settings.
+
+        Returns
+        -------
+        Attempt
+            Reply, accounting and retrieved cards; an embedding failure is
+            recorded as the attempt's error.
+        """
+        start = time.perf_counter()
+        try:
+            retrieved = self.retriever.search(question.prompt)
+        except LLMError as exc:
+            return Attempt(
+                retries=exc.retries,
+                error=f"retrieval failed: {exc}",
+                latency_s=time.perf_counter() - start,
+            )
+        retrieval_s = time.perf_counter() - start
+        messages: list[Message] = [
+            {"role": "system", "content": self.system_prompt},
+            {
+                "role": "user",
+                "content": rag_user_message(
+                    question.prompt, [self.retriever.text(c.card_id) for c in retrieved]
+                ),
+            },
+        ]
+        attempt = self.ask(messages, client, config)
+        attempt.retrieved = retrieved
+        attempt.retrieval_s = round(retrieval_s, 4)
+        attempt.latency_s += retrieval_s
+        return attempt
+
+    def settings(self) -> dict[str, Any]:
+        """Retrieval settings (corpus digest, embedder digest, fusion).
+
+        Returns
+        -------
+        dict
+            ``{"retrieval": ...}`` from :meth:`HybridRetriever.settings`.
+        """
+        return {"retrieval": self.retriever.settings()}
+
+    def evidence(
+        self, question: Question, retrieved: Sequence[RetrievedCard]
+    ) -> tuple[float, bool] | None:
+        """Share of the question's evidence among the retrieved cards.
+
+        Parameters
+        ----------
+        question : Question
+            Benchmark question.
+        retrieved : Sequence[RetrievedCard]
+            Cards retrieved for it.
+
+        Returns
+        -------
+        tuple[float, bool] or None
+            See :func:`targetbench.rag.diagnostics.evidence_recall`.
+        """
+        return evidence_recall(
+            question, [self.retriever.card(c.card_id) for c in retrieved]
+        )
+
+    def close(self) -> None:
+        """Close the retriever's embedder."""
+        self.retriever.close()
 
 
 def _agent() -> Condition:
     raise NotImplementedError("The agent condition is implemented in S6")
 
 
-CONDITIONS: dict[str, Callable[[], Condition]] = {
+CONDITIONS: dict[str, Callable[..., Condition]] = {
     "llm_only": LLMOnly,
-    "rag": _rag,
+    "rag": RAG,
     "agent": _agent,
 }
 
 
-def get_condition(name: str) -> Condition:
+def get_condition(name: str, **options: Any) -> Condition:
     """Instantiate a registered condition.
 
     Parameters
     ----------
     name : str
         Condition name.
+    **options
+        Keyword arguments of the condition (e.g. ``index_dir`` for ``rag``).
 
     Returns
     -------
@@ -455,7 +644,7 @@ def get_condition(name: str) -> Condition:
     """
     if name not in CONDITIONS:
         raise ValueError(f"Unknown condition {name!r}; valid: {', '.join(CONDITIONS)}")
-    return CONDITIONS[name]()
+    return CONDITIONS[name](**options)
 
 
 # ---------------------------------------------------------------- records
@@ -494,6 +683,16 @@ class QuestionRecord(BaseModel):
         What the backend reported.
     started_at, finished_at : str
         ISO timestamps (UTC).
+    retrieved : list[RetrievedCard] or None
+        Cards injected into the prompt with their fused and per-retriever
+        ranks (RAG only).
+    retrieval_s : float or None
+        Seconds spent retrieving (RAG only).
+    evidence_recall : float or None
+        Share of the question's evidence among the retrieved cards (RAG on
+        dev only; :mod:`targetbench.rag.diagnostics`).
+    evidence_hit : bool or None
+        Whether all of it was retrieved (RAG on dev only).
     """
 
     question_id: str
@@ -529,6 +728,10 @@ class QuestionRecord(BaseModel):
     finish_reason: str = ""
     started_at: str = ""
     finished_at: str = ""
+    retrieved: list[RetrievedCard] | None = None
+    retrieval_s: float | None = None
+    evidence_recall: float | None = None
+    evidence_hit: bool | None = None
 
 
 def _now() -> str:
@@ -540,6 +743,7 @@ def evaluate_question(
     condition: Condition,
     client: ChatClient,
     config: ModelConfig,
+    diagnostics: bool = False,
 ) -> QuestionRecord:
     """Ask, parse and score one question.
 
@@ -553,6 +757,8 @@ def evaluate_question(
         Model client.
     config : ModelConfig
         Model settings.
+    diagnostics : bool, default False
+        Compute retrieval diagnostics (they use the answer; dev only).
 
     Returns
     -------
@@ -571,6 +777,11 @@ def evaluate_question(
         correct, score, scored_as = result.correct, result.score, result.parsed
     else:
         correct, score, scored_as = False, 0.0, None
+    evidence = (
+        condition.evidence(question, attempt.retrieved)
+        if diagnostics and attempt.retrieved is not None
+        else None
+    )
     return QuestionRecord(
         question_id=question.id,
         template=question.template,
@@ -605,6 +816,10 @@ def evaluate_question(
         finish_reason=attempt.finish_reason,
         started_at=started,
         finished_at=_now(),
+        retrieved=attempt.retrieved,
+        retrieval_s=attempt.retrieval_s,
+        evidence_recall=None if evidence is None else round(evidence[0], 4),
+        evidence_hit=None if evidence is None else evidence[1],
     )
 
 
@@ -720,7 +935,14 @@ def totals(records: Sequence[QuestionRecord]) -> dict[str, Any]:
 
 
 # Fields of run.json that must not change when a run is resumed.
-_IDENTITY = ("model", "condition", "split", "system_prompt_sha256", "benchmark")
+_IDENTITY = (
+    "model",
+    "condition",
+    "split",
+    "system_prompt_sha256",
+    "benchmark",
+    "condition_settings",
+)
 
 
 def run_eval(
@@ -734,6 +956,7 @@ def run_eval(
     runs_dir: Path = DEFAULT_RUNS_DIR,
     benchmark_dir: Path = BENCHMARK_DIR,
     client: ChatClient | None = None,
+    condition_options: dict[str, Any] | None = None,
 ) -> Path:
     """Run (or resume) one model and condition over a split.
 
@@ -758,6 +981,8 @@ def run_eval(
         Benchmark directory.
     client : ChatClient or None
         Client to use (default: built from ``config`` and closed at the end).
+    condition_options : dict or None
+        Keyword arguments of the condition (e.g. ``index_dir`` for ``rag``).
 
     Returns
     -------
@@ -771,13 +996,43 @@ def run_eval(
     NotImplementedError
         Condition not implemented yet.
     """
-    cond = get_condition(condition)
     if split == FROZEN_SPLIT and limit is not None:
         raise ValueError("--limit is not allowed on the frozen test split")
     questions = select_questions(
         load_split(split, confirm_frozen=confirm_frozen, directory=benchmark_dir),
         limit,
     )
+    cond = get_condition(condition, **(condition_options or {}))
+    try:
+        return _run(
+            cond,
+            config,
+            condition,
+            split,
+            questions,
+            limit,
+            run_id,
+            runs_dir,
+            benchmark_dir,
+            client,
+        )
+    finally:
+        cond.close()
+
+
+def _run(
+    cond: Condition,
+    config: ModelConfig,
+    condition: str,
+    split: str,
+    questions: list[Question],
+    limit: int | None,
+    run_id: str | None,
+    runs_dir: Path,
+    benchmark_dir: Path,
+    client: ChatClient | None,
+) -> Path:
+    """Body of :func:`run_eval` once the condition is built."""
     run_id = run_id or default_run_id(config.id, condition, split)
     run_dir = runs_dir / run_id
     run_path, records_path = run_dir / RUN_NAME, run_dir / RECORDS_NAME
@@ -800,9 +1055,12 @@ def run_eval(
         "n_questions": len(questions),
         "host": {"platform": platform.platform(), "python": platform.python_version()},
     }
+    settings = cond.settings()
+    if settings:
+        meta["condition_settings"] = settings
     if run_path.exists():
         previous = json.loads(run_path.read_text())
-        changed = [k for k in _IDENTITY if previous.get(k) != meta[k]]
+        changed = [k for k in _IDENTITY if previous.get(k) != meta.get(k)]
         if changed:
             raise ValueError(
                 f"{run_dir} exists with different {', '.join(changed)}; "
@@ -838,7 +1096,9 @@ def run_eval(
     try:
         with records_path.open("a") as handle:
             for i, question in enumerate(pending, 1):
-                record = evaluate_question(question, cond, active, config)
+                record = evaluate_question(
+                    question, cond, active, config, diagnostics=split != FROZEN_SPLIT
+                )
                 handle.write(record.model_dump_json() + "\n")
                 handle.flush()
                 records.append(record)

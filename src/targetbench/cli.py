@@ -289,6 +289,7 @@ def run(
         Path("configs/models.yaml"), "--models-config", exists=True, dir_okay=False
     ),
     runs_dir: Path = typer.Option(Path("runs"), "--runs-dir"),
+    rag_dir: Path | None = RAG_DIR_OPTION,
 ) -> None:
     """Evaluate one model and condition on a split (resumable)."""
     from targetbench.benchmark import FrozenSplitError
@@ -308,8 +309,17 @@ def run(
             limit=limit,
             run_id=run_id,
             runs_dir=runs_dir,
+            condition_options={"index_dir": rag_dir}
+            if condition == "rag" and rag_dir
+            else None,
         )
-    except (FrozenSplitError, NotImplementedError, ValueError, LLMError) as exc:
+    except (
+        FrozenSplitError,
+        NotImplementedError,
+        ValueError,
+        LLMError,
+        FileNotFoundError,
+    ) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     typer.echo(str(run_dir))
