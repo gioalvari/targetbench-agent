@@ -35,11 +35,13 @@ def test_build_store_and_questions(data_dir: Path, config_file: Path) -> None:
     assert (data_dir / "targetbench.duckdb").exists()
     out = data_dir / "questions" / "dev.jsonl"
     result = runner.invoke(
-        cli.app, ["questions", "--n", "6", "--seed", "1", "--out", str(out)]
+        cli.app, ["questions", "--n", "8", "--seed", "1", "--out", str(out)]
     )
     assert result.exit_code == 0, result.output
-    assert "6 questions" in result.output
-    assert len(read_questions(out)) == 6
+    made = read_questions(out)
+    assert f"{len(made)} questions" in result.output
+    # datatype_score needs >= 100 pairs per datatype: none in the synthetic store.
+    assert len(made) == 7
 
 
 def test_fetch_reports_manifest(

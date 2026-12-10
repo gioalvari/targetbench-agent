@@ -89,9 +89,12 @@ def test_gwas_tables_keep_only_gwas(store: Store) -> None:
     assert store.rows("SELECT study_id FROM gwas_study ORDER BY 1") == [
         (synthetic.GWAS_STUDY,),
         (synthetic.GWAS_STUDY_2,),
+        (synthetic.GWAS_STUDY_3,),
+        (synthetic.GWAS_STUDY_4,),
     ]
     sets = store.rows("SELECT study_locus_id FROM gwas_credible_set ORDER BY 1")
-    assert [s for (s,) in sets] == ["cs01", "cs02", "cs03", "cs04"]
+    assert [s for (s,) in sets][:4] == ["cs01", "cs02", "cs03", "cs04"]
+    assert "cs05" not in {s for (s,) in sets}
     assert store.one("SELECT count(*) FROM gwas_l2g WHERE study_locus_id = 'cs05'") == (
         0,
     )

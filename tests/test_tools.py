@@ -245,14 +245,15 @@ def test_gene_effect_by_tissue(tools: TargetBenchTools) -> None:
 def test_common_essential_genes_in(tools: TargetBenchTools) -> None:
     result = tools.common_essential_genes_in("Blood")
     assert result.tissue == "blood"
-    assert result.n_cell_lines == 2
-    assert [g.symbol for g in result.genes] == ["GENE1"]
-    assert result.n_genes == 1
-    none = tools.common_essential_genes_in("lung")
-    assert (none.n_genes, none.genes) == (0, [])
-    assert tools.common_essential_genes_in("blood", min_fraction=0.0).n_genes == 2
-    assert tools.tissues() == ["blood", "lung"]
-    with pytest.raises(NotFoundError, match="valid: blood, lung"):
+    assert result.n_cell_lines == 5
+    assert [g.symbol for g in result.genes] == ["TAIL2", "GENE1"]
+    assert result.n_genes == 2
+    none = tools.common_essential_genes_in("lung", min_fraction=1.0)
+    assert [g.symbol for g in none.genes] == ["TAIL2"]
+    assert tools.common_essential_genes_in("skin").n_genes == 1
+    assert tools.common_essential_genes_in("blood", min_fraction=0.0).n_genes == 7
+    assert tools.tissues() == ["blood", "lung", "skin"]
+    with pytest.raises(NotFoundError, match="valid: blood, lung, skin"):
         tools.common_essential_genes_in("brain")
 
 
@@ -297,7 +298,7 @@ def test_perturbation_neighbors(tools: TargetBenchTools) -> None:
     assert result.n_de_genes == 300
     gene3 = tools.perturbation_neighbors("GENE3")
     assert gene3.neighbors[0].symbol == "GENE4"
-    assert len(gene3.neighbors) == 4  # five primary perturbations in K562
+    assert len(gene3.neighbors) == 9  # ten primary perturbations in K562
     assert tools.cell_lines() == ["K562", "RPE1"]
     with pytest.raises(ValueError, match="k must be between 1 and 20"):
         tools.perturbation_neighbors("GENE1", k=21)
