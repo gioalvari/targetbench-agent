@@ -7,3 +7,37 @@ authors:
   - family-names: Alvari
     given-names: Giordano
 license: MIT
+references:
+  - type: data
+    title: "Open Targets Platform release 26.12"
+    authors:
+      - name: "Open Targets"
+    url: "https://platform.opentargets.org"
+    license: CC0-1.0
+  - type: article
+    title: "Mapping information-rich genotype-phenotype landscapes with genome-scale Perturb-seq"
+    authors:
+      - family-names: Replogle
+        given-names: Joseph M.
+      - name: "et al."
+    journal: Cell
+    volume: 185
+    issue: 14
+    start: 2559
+    end: 2575
+    year: 2022
+    doi: 10.1016/j.cell.2022.05.013
+  - type: data
+    title: "Replogle et al. 2022 processed Perturb-seq datasets (figshare article 20029387, version 1)"
+    authors:
+      - family-names: Replogle
+        given-names: Joseph M.
+      - name: "et al."
+    url: "https://doi.org/10.25452/figshare.plus.20029387.v1"
+    license: CC-BY-4.0
+  - type: data
+    title: "DepMap CRISPR gene effect (via Open Targets target_essentiality)"
+    authors:
+      - name: "Broad Institute DepMap"
+    url: "https://depmap.org"
+    license: CC-BY-4.0
