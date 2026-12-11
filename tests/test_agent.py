@@ -160,6 +160,10 @@ def test_truncate() -> None:
     assert ag.truncate("abc", 5) == ("abc", False)
     text, cut = ag.truncate("x" * 20, 5)
     assert cut and text.startswith("xxxxx\n[truncated: first 5 of 20 characters")
+    # PROTOCOL.md A3: 24,000 characters by default.
+    assert ag.RESULT_CHAR_LIMIT == 24000
+    assert ag.truncate("y" * 24000) == ("y" * 24000, False)
+    assert ag.truncate("y" * 24001)[1]
 
 
 def test_system_prompt_and_settings(transport: ag.InProcessTransport) -> None:

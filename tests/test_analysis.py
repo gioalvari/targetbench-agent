@@ -9,7 +9,7 @@ import pytest
 
 from targetbench import analysis as an
 from targetbench.eval import RECORDS_NAME, RUN_NAME, QuestionRecord
-from targetbench.trace import AgentTurn, ToolStep
+from targetbench.trace import AgentTurn, ToolStep, duplicate_calls
 
 
 def test_wilson() -> None:
@@ -159,17 +159,38 @@ def test_compare_and_report(tmp_path: Path) -> None:
         an.compare_runs(run_a, empty)
 
 
-def _step(status: str, counted: bool = True, truncated: bool = False) -> ToolStep:
+def _step(
+    status: str,
+    counted: bool = True,
+    truncated: bool = False,
+    tool: str = "association_score",
+    arguments: dict[str, Any] | None = None,
+) -> ToolStep:
     return ToolStep.model_validate(
         {
             "turn": 0,
             "call_id": "c",
-            "tool": "association_score",
+            "tool": tool,
+            "arguments": arguments or {},
             "status": status,
             "counted": counted,
             "truncated": truncated,
         }
     )
+
+
+def test_duplicate_calls() -> None:
+    a = {"target": "BRCA1", "k": 10}
+    steps = [
+        _step("ok", arguments=a),
+        _step("ok", arguments={"k": 10, "target": "BRCA1"}),  # same, key order
+        _step("ok", arguments={"target": "BRCA1", "k": 20}),
+        _step("ok", tool="known_drugs", arguments=a),
+        _step("tool_error", arguments=a),  # failed but counted: a repeat
+        _step("over_budget", counted=False, arguments=a),  # not counted
+    ]
+    assert duplicate_calls(steps) == 2
+    assert duplicate_calls([]) == 0
 
 
 def test_agent_stats_and_condition_table(tmp_path: Path) -> None:
@@ -202,6 +223,9 @@ def test_agent_stats_and_condition_table(tmp_path: Path) -> None:
     assert stats.tool_errors == 3 and stats.error_rate == pytest.approx(3 / 23)
     assert stats.error_kinds == {"over_budget": 1, "tool_error": 3}
     assert stats.truncated == 1 and stats.mean_turns == 2
+    # Every step has the same tool and arguments: the error steps repeat the
+    # ok one (2 in the (12, 2) question, 1 in the (3, 1) question).
+    assert stats.duplicate_calls == 3 and stats.with_duplicates == 2
     assert stats.path_covered == 8 and stats.accuracy_covered.correct == 7
     assert stats.accuracy_not_covered.n == 2
     assert an.AgentStats.of([_record(0, True)]) is None
@@ -227,6 +251,7 @@ def test_agent_stats_and_condition_table(tmp_path: Path) -> None:
     text = an.format_report(runs)
     assert "## Agent diagnostics" in text and "### agent" in text
     assert "3/23 (13%)" in text and "over_budget 1, tool_error 3" in text
+    assert "| 3 in 2 q. |" in text
     table = text.split("## Conditions compared: m on dev")[1]
     assert "| template | llm_only | rag | agent |" in table
     assert "| **overall** | 2/10 20%" in table
