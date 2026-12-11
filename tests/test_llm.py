@@ -389,14 +389,31 @@ def test_usage_addition() -> None:
 def test_models_config(tmp_path: Path) -> None:
     models = load_models(ROOT / "configs" / "models.yaml")
     assert set(models) == {"qwen4-35b-a3b", "qwen3.5-9b"}
-    cloud, local = models["qwen4-35b-a3b"], models["qwen3.5-9b"]
-    assert cloud.provider == "openrouter" and local.provider == "llama_server"
-    assert cloud.max_tokens == local.max_tokens
-    assert cloud.temperature == local.temperature == 0.0
-    assert local.chat_template_kwargs == {"enable_thinking": False}
-    assert cloud.reasoning == {"enabled": False}
-    assert local.server is not None and local.server.sha256
-    assert "--no-cache-prompt" in local.server.flags
+    big, local = models["qwen4-35b-a3b"], models["qwen3.5-9b"]
+    # No model needs an API key (PROTOCOL.md A5).
+    assert {m.provider for m in models.values()} == {"llama_server"}
+    assert big.max_tokens == local.max_tokens
+    assert big.temperature == local.temperature == 0.0
+    for model in models.values():
+        assert model.chat_template_kwargs == {"enable_thinking": False}
+        assert model.server is not None and model.server.sha256
+        assert "--no-cache-prompt" in model.server.flags
+    assert big.server is not None and local.server is not None
+    assert big.server.flags == local.server.flags
+    assert big.server.binary.startswith("~/src/llama.cpp-13197/")
+    assert local.server.binary == "llama-server"
+    assert [f.sha256 for f in big.server.extra_files] == [
+        "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+    ]
+    assert big.nominal_price is not None and local.nominal_price is None
+    assert big.nominal_price.input_usd_per_mtok == 0.024
+    assert big.nominal_price.output_usd_per_mtok == 0.144
+    assert big.nominal_price.label == "nominal (OpenRouter list price, run locally)"
+    built = big.server.build()
+    assert built.binary == str(
+        Path.home() / "src/llama.cpp-13197/build/bin/llama-server"
+    )
+    assert built.extra_files[0][0].parent == built.model_file.parent
     unmanaged = local.model_copy(update={"base_url": "http://127.0.0.1:1"})
     client = make_client(unmanaged)
     assert isinstance(client, LlamaServerClient) and client.server is None

@@ -2,27 +2,48 @@
 #
 # Shared settings across models and conditions: temperature 0, seed 0, the
 # same max_tokens per model in every condition, reasoning/thinking disabled.
-# OpenRouter reads its key from $OPENROUTER_API_KEY (never stored here).
+# Both models run locally on llama-server (PROTOCOL.md A4, A5); no API key is
+# needed. The OpenRouter client remains (key from $OPENROUTER_API_KEY, never
+# stored here) for an entry with `provider: openrouter`.
 
 models:
   - id: qwen4-35b-a3b
-    provider: openrouter
-    model: qwen/qwen4-35b-a3b
+    provider: llama_server
+    model: Qwen4-35B-A3B-UD-Q4_K_XL
     max_tokens: 4096
     temperature: 0.0
     seed: 0
     logprobs: true
-    # OpenRouter unified reasoning parameter; disabled for every condition.
-    reasoning:
-      enabled: false
-    # Only route to providers that honour every parameter we send (tools,
-    # seed, logprobs); fallbacks between such providers are allowed and the
-    # serving provider is recorded per request.
-    provider_routing:
-      require_parameters: true
-      allow_fallbacks: true
-    timeout_s: 300
-    pricing: "OpenRouter list price Dec 2026: $0.024/M input, $0.144/M output tokens; accounting uses usage.cost"
+    # Qwen4 chat template switch: thinking off (the template pre-fills an
+    # empty <think></think> block and states "Reasoning effort is set to
+    # off."; checked with /apply-template, PROTOCOL.md A5).
+    chat_template_kwargs:
+      enable_thinking: false
+    # Run locally (PROTOCOL.md A5): llama.cpp built from source (build 13197,
+    # commit 3118aeab4, Metal), used for this model only; the 9B keeps the
+    # Homebrew build 9860. UD-Q4_K_XL ships as two files: the model and the
+    # per-layer n-gram ("engram") table, which llama.cpp loads from the same
+    # directory; both sha256 are checked before every start.
+    server:
+      binary: ~/src/llama.cpp-13197/build/bin/llama-server
+      model_file: ~/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+      sha256: df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6
+      extra_files:
+        - file: ~/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+          sha256: 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
+      hf_repo: unsloth/Qwen4-35B-A3B-GGUF
+      hf_revision: 3260a77d6f04ad2a5b227b1915b6a1d148140fad
+      flags: [--ctx-size, "32768", --parallel, "1", --no-cache-prompt,
+              --flash-attn, "on", --jinja, --no-webui]
+    timeout_s: 900
+    pricing: "local (llama-server), cost 0; H4 uses the nominal price below"
+    # Nominal price for H4 cost per correct answer: the OpenRouter list price
+    # of qwen/qwen4-35b-a3b when fixed in A1, applied to the local token
+    # counts (PROTOCOL.md A5). No money is spent.
+    nominal_price:
+      input_usd_per_mtok: 0.024
+      output_usd_per_mtok: 0.144
+      label: "nominal (OpenRouter list price, run locally)"
 
   - id: qwen3.5-9b
     provider: llama_server
