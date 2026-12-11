@@ -13,6 +13,7 @@ from targetbench.llm import (
     LlamaServerClient,
     LLMError,
     ModelConfig,
+    NominalPrice,
     OpenRouterClient,
     ToolCall,
     Usage,
@@ -410,6 +411,26 @@ def test_models_config(tmp_path: Path) -> None:
         load_models(duplicate)
     with pytest.raises(ValueError, match="needs 'server' or 'base_url'"):
         ModelConfig(id="x", provider="llama_server", model="m")
+
+
+def test_nominal_price() -> None:
+    price = NominalPrice(input_usd_per_mtok=0.024, output_usd_per_mtok=0.144)
+    assert price.label == "nominal"
+    assert price.cost(1_000_000, 0) == pytest.approx(0.024)
+    assert price.cost(1000, 500) == pytest.approx((24 + 72) / 1e6)
+    config = ModelConfig.model_validate(
+        {
+            "id": "x",
+            "provider": "llama_server",
+            "model": "m",
+            "base_url": "http://127.0.0.1:1",
+            "nominal_price": {"input_usd_per_mtok": 1, "output_usd_per_mtok": 2},
+        }
+    )
+    assert config.nominal_price is not None
+    assert config.model_dump(mode="json")["nominal_price"]["output_usd_per_mtok"] == 2
+    with pytest.raises(ValueError):
+        NominalPrice(input_usd_per_mtok=-1, output_usd_per_mtok=0)
 
 
 def test_make_client_starts_the_configured_server(

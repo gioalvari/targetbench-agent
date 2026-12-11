@@ -724,6 +724,46 @@ class LlamaServerClient(_OpenAIMessages, _HttpBackend):
             self.server.close()
 
 
+class NominalPrice(BaseModel):
+    """Price per million tokens applied to a model's token counts (H4).
+
+    For a model run locally whose cloud endpoint has a list price: the cost
+    it would have had at that price. It is a nominal figure, reported apart
+    from the cost the backend actually charged (``cost_usd``, 0 locally).
+
+    Attributes
+    ----------
+    input_usd_per_mtok, output_usd_per_mtok : float
+        USD per million prompt / completion tokens.
+    label : str
+        How reports name the figure.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_usd_per_mtok: float = Field(ge=0)
+    output_usd_per_mtok: float = Field(ge=0)
+    label: str = "nominal"
+
+    def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
+        """Nominal USD of the given token counts.
+
+        Parameters
+        ----------
+        prompt_tokens, completion_tokens : int
+            Token counts.
+
+        Returns
+        -------
+        float
+            ``(prompt x input + completion x output) / 1e6``.
+        """
+        return (
+            prompt_tokens * self.input_usd_per_mtok
+            + completion_tokens * self.output_usd_per_mtok
+        ) / 1e6
+
+
 class ModelConfig(BaseModel):
     """One model entry of ``configs/models.yaml``.
 
@@ -759,6 +799,9 @@ class ModelConfig(BaseModel):
         Per-request timeout.
     pricing : str
         Human-readable pricing note (not used for accounting).
+    nominal_price : NominalPrice or None
+        Price per million tokens used for the nominal cost of a local model
+        (H4); ``None`` for none.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -777,6 +820,7 @@ class ModelConfig(BaseModel):
     base_url: str | None = None
     timeout_s: float = 600.0
     pricing: str = ""
+    nominal_price: NominalPrice | None = None
 
     @model_validator(mode="after")
     def _local_server(self) -> "ModelConfig":

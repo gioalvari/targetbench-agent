@@ -87,13 +87,17 @@ def _record(i: int, correct: bool, **kwargs: Any) -> QuestionRecord:
 
 
 def _write_run(
-    root: Path, run_id: str, records: list[QuestionRecord], condition: str = "llm_only"
+    root: Path,
+    run_id: str,
+    records: list[QuestionRecord],
+    condition: str = "llm_only",
+    model: dict[str, Any] | None = None,
 ) -> Path:
     run_dir = root / run_id
     run_dir.mkdir(parents=True)
     meta = {
         "run_id": run_id,
-        "model": {"id": "m", "provider": "openrouter"},
+        "model": model or {"id": "m", "provider": "openrouter"},
         "condition": condition,
         "split": "dev",
     }
@@ -125,6 +129,33 @@ def test_summarize(tmp_path: Path) -> None:
     assert s.tokens_per_correct == pytest.approx(1100 / 6)
     assert s.seconds_per_correct == pytest.approx(55 / 6)
     assert s.latency_median == pytest.approx(5.5)
+    assert s.nominal_label == "" and s.nominal_cost_usd is None
+    assert "Nominal cost" not in an.format_report([run])
+
+
+def test_nominal_cost(tmp_path: Path) -> None:
+    price = {
+        "input_usd_per_mtok": 0.024,
+        "output_usd_per_mtok": 0.144,
+        "label": "nominal (OpenRouter list price, run locally)",
+    }
+    model = {"id": "q", "provider": "llama_server", "nominal_price": price}
+    records = [_record(i, i < 2, cost_usd=0.0) for i in range(4)]
+    run = an.load_run(_write_run(tmp_path, "local", records, model=model))
+    s = an.summarize(run)
+    per_question = (100 * 0.024 + 10 * 0.144) / 1e6
+    assert s.cost_usd == 0.0
+    assert s.nominal_cost_usd == pytest.approx(4 * per_question)
+    assert s.nominal_cost_per_correct == pytest.approx(2 * per_question)
+    text = an.format_report([run])
+    assert "## Nominal cost (H4)" in text
+    assert "nominal (OpenRouter list price, run locally)" in text
+    assert f"{4 * per_question:.4f}" in text and f"{2 * per_question:.6f}" in text
+    none_right = [_record(0, False, cost_usd=0.0)]
+    s0 = an.summarize(
+        an.load_run(_write_run(tmp_path, "zero", none_right, model=model))
+    )
+    assert math.isinf(s0.nominal_cost_per_correct or 0.0)
 
 
 def test_summary_edge_cases(tmp_path: Path) -> None:
