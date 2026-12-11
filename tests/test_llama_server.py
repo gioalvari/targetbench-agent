@@ -102,6 +102,14 @@ def test_helpers(model: Path, binary: Path, tmp_path: Path) -> None:
     assert 0 < ls.available_port() < 65536
     assert ls.file_sha256(model) == hashlib.sha256(b"GGUF-test").hexdigest()
     assert ls.server_version(str(binary)) == "9860 (fdb1db877)"
+    new = tmp_path / "new"
+    new.write_text(
+        "#!/bin/sh\necho 'ggml_metal_init: found device'\n"
+        "echo 'version: 1.1.1-dev (build 13197, commit 3118aeab4)'\n"
+        "echo 'built with AppleClang 17.0.0.17000603 for Darwin arm64'\n"
+    )
+    new.chmod(0o755)
+    assert ls.server_version(str(new)) == "13197 (3118aeab4)"
     odd = tmp_path / "odd"
     odd.write_text("#!/bin/sh\necho 'llama build seven'\n")
     odd.chmod(0o755)
@@ -175,3 +183,68 @@ def test_server_config_build(model: Path) -> None:
     )
     with pytest.raises(ValueError):
         ls.ServerConfig.model_validate({"model_file": "x", "port": 1})
+
+
+def test_binary_path_with_tilde(model: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ls.expand_binary("llama-server") == "llama-server"
+    assert ls.expand_binary("/opt/x/llama-server") == "/opt/x/llama-server"
+    assert ls.expand_binary("~/src/b/llama-server") == str(
+        Path.home() / "src/b/llama-server"
+    )
+    home = model.parent / "home"
+    (home / "bin").mkdir(parents=True)
+    exe = home / "bin" / "llama-server"
+    exe.write_text(f"#!/bin/sh\nprintf '{VERSION_TEXT}'\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    config = ls.ServerConfig(model_file=str(model), binary="~/bin/llama-server")
+    server = config.build()
+    assert server.binary == str(exe)
+    popen = FakePopen(FakeProcess())
+    server._popen, server._http = popen, _health(200)
+    server._sleep = lambda s: None
+    with server:
+        assert popen.argv[0] == str(exe)
+        assert server.info()["binary"] == str(exe)
+
+
+def test_multi_file_gguf(model: Path, binary: Path, tmp_path: Path) -> None:
+    table = tmp_path / "m-00002-of-00002.gguf"
+    table.write_bytes(b"table")
+    digest = hashlib.sha256(b"table").hexdigest()
+    config = ls.ServerConfig(
+        model_file=str(model),
+        binary=str(binary),
+        extra_files=[ls.ExtraFile(file=str(table), sha256=digest)],
+    )
+    server = config.build()
+    assert server.extra_files == [(table, digest)]
+    assert server.info()["extra_files"] == [{"file": str(table), "sha256": digest}]
+    popen = FakePopen(FakeProcess())
+    server._popen, server._http = popen, _health(200)
+    server._sleep = lambda s: None
+    with server:
+        assert server.info()["extra_files"] == [{"file": str(table), "sha256": digest}]
+        assert str(table) not in popen.argv  # llama.cpp finds it by name
+    wrong = _server(
+        model, binary, FakePopen(FakeProcess()), extra_files=[(table, "0" * 64)]
+    )
+    with pytest.raises(ls.LlamaServerError, match="expected 0000"):
+        wrong.start()
+    missing = _server(
+        model,
+        binary,
+        FakePopen(FakeProcess()),
+        extra_files=[(tmp_path / "gone.gguf", None)],
+    )
+    with pytest.raises(ls.LlamaServerError, match="gone.gguf not found"):
+        missing.start()
+    unchecked = _server(
+        model,
+        binary,
+        FakePopen(FakeProcess()),
+        extra_files=[(table, None)],
+        http=_health(200),
+    )
+    with unchecked:
+        assert unchecked.info()["extra_files"][0]["sha256"] == digest

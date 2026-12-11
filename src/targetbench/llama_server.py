@@ -4,10 +4,14 @@
 ephemeral port with a pinned GGUF file, waits until ``GET /health`` answers
 200, and stops the process on :meth:`LlamaServer.close` (SIGTERM, then
 SIGKILL). Before starting, the GGUF's sha256 is checked against the pinned
-value, so a run cannot silently use another file. :meth:`LlamaServer.info`
+value, so a run cannot silently use another file; the other files of a
+multi-file GGUF (``-00002-of-00002.gguf``, ...), which llama.cpp loads from
+the first file's directory, are checked the same way. A binary given as a
+path may start with ``~``, so a model can use its own ``llama-server`` build.
+:meth:`LlamaServer.info`
 returns the provenance recorded in ``run.json`` and ``index.json``: binary,
-build (``llama-server --version``), model file, sha256, Hugging Face repo and
-revision, and the flags (port excluded, so the record is stable across
+build (``llama-server --version``), model file(s), sha256, Hugging Face repo
+and revision, and the flags (port excluded, so the record is stable across
 restarts).
 
 The server log goes to a temporary file whose tail is quoted when the
@@ -37,7 +41,12 @@ HOST = "127.0.0.1"
 STARTUP_TIMEOUT_S = 300.0
 HEALTH_POLL_S = 0.25
 STOP_TIMEOUT_S = 15.0
-_VERSION_RE = re.compile(r"version:\s*(\S+)\s*\(([0-9a-f]+)\)")
+# ``version: 9860 (fdb1db877)`` (older builds) or
+# ``version: 1.1.1-dev (build 13197, commit 3118aeab4)`` (newer builds).
+_VERSION_RE = re.compile(
+    r"version:\s*(?:\S+\s*\(build\s+(?P<build>\d+),\s*commit\s+(?P<commit>[0-9a-f]+)\)"
+    r"|(?P<old_build>\S+)\s*\((?P<old_commit>[0-9a-f]+)\))"
+)
 _HASH_CHUNK = 1 << 24
 
 
@@ -99,8 +108,21 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _check_file(path: Path, expected: str | None) -> str:
+    """Return the sha256 of a model file, checking it against ``expected``."""
+    if not path.is_file():
+        raise LlamaServerError(f"model file {path} not found; download it (see README)")
+    actual = file_sha256(path)
+    if expected and actual != expected:
+        raise LlamaServerError(f"{path} has sha256 {actual}, expected {expected}")
+    return actual
+
+
 def server_version(binary: str) -> str:
     """Build of a ``llama-server`` binary, e.g. ``9860 (fdb1db877)``.
+
+    Both ``--version`` formats are understood: ``version: 9860 (fdb1db877)``
+    and ``version: 1.1.1-dev (build 13197, commit 3118aeab4)``.
 
     Parameters
     ----------
@@ -119,8 +141,26 @@ def server_version(binary: str) -> str:
     text = f"{done.stdout}\n{done.stderr}"
     match = _VERSION_RE.search(text)
     if match:
-        return f"{match.group(1)} ({match.group(2)})"
+        build = match.group("build") or match.group("old_build")
+        commit = match.group("commit") or match.group("old_commit")
+        return f"{build} ({commit})"
     return next((line for line in text.splitlines() if line.strip()), "unknown")
+
+
+def expand_binary(binary: str) -> str:
+    """Expand a leading ``~`` of a binary path; a bare name is left for ``PATH``.
+
+    Parameters
+    ----------
+    binary : str
+        Executable name (looked up on ``PATH``) or path.
+
+    Returns
+    -------
+    str
+        The name, or the path with ``~`` expanded.
+    """
+    return str(Path(binary).expanduser()) if binary.startswith("~") else binary
 
 
 class LlamaServer:
@@ -136,7 +176,13 @@ class LlamaServer:
         Extra command-line flags (context size, parallel slots, embedding
         mode, ...). ``--host``, ``--port`` and ``--model`` are added here.
     binary : str, default "llama-server"
-        Executable name on ``PATH`` or path.
+        Executable name on ``PATH`` or path (``~`` is expanded).
+    extra_files : Sequence[tuple[Path or str, str or None]]
+        Other files of a multi-file GGUF and their expected sha256 (``None``:
+        not checked), verified like ``model_file`` before starting.
+        llama.cpp loads them itself from ``model_file``'s directory by
+        their split names; they are listed here only to be verified and
+        recorded.
     hf_repo, hf_revision : str or None
         Where the file comes from (provenance only).
     startup_timeout_s : float
@@ -156,6 +202,7 @@ class LlamaServer:
         sha256: str | None = None,
         flags: Sequence[str] = (),
         binary: str = DEFAULT_BINARY,
+        extra_files: Sequence[tuple[Path | str, str | None]] = (),
         hf_repo: str | None = None,
         hf_revision: str | None = None,
         startup_timeout_s: float = STARTUP_TIMEOUT_S,
@@ -167,7 +214,9 @@ class LlamaServer:
         self.model_file = Path(model_file).expanduser()
         self.sha256 = sha256
         self.flags = list(flags)
-        self.binary = binary
+        self.binary = expand_binary(binary)
+        self.extra_files = [(Path(p).expanduser(), s) for p, s in extra_files]
+        self.extra_digests: list[str] = []
         self.hf_repo = hf_repo
         self.hf_revision = hf_revision
         self.startup_timeout_s = startup_timeout_s
@@ -220,23 +269,15 @@ class LlamaServer:
         ]
 
     def _verify(self) -> None:
-        """Resolve the binary and check the model file and its digest."""
+        """Resolve the binary and check the model file(s) and their digests."""
         resolved = shutil.which(self.binary)
         if resolved is None:
             raise LlamaServerError(
                 f"{self.binary!r} not found; install llama.cpp (brew install llama.cpp)"
             )
         self.resolved_binary = resolved
-        if not self.model_file.is_file():
-            raise LlamaServerError(
-                f"model file {self.model_file} not found; download it (see README)"
-            )
-        actual = file_sha256(self.model_file)
-        if self.sha256 and actual != self.sha256:
-            raise LlamaServerError(
-                f"{self.model_file} has sha256 {actual}, expected {self.sha256}"
-            )
-        self.digest = actual
+        self.digest = _check_file(self.model_file, self.sha256)
+        self.extra_digests = [_check_file(p, s) for p, s in self.extra_files]
         self.version = server_version(resolved)
 
     def _log_tail(self, n: int = 20) -> str:
@@ -315,7 +356,8 @@ class LlamaServer:
         Returns
         -------
         dict
-            Backend, binary, build, model file, sha256, Hugging Face repo and
+            Backend, binary, build, model file, sha256, extra files of a
+            multi-file GGUF with their sha256, Hugging Face repo and
             revision, flags and load seconds.
         """
         return {
@@ -324,6 +366,14 @@ class LlamaServer:
             "version": self.version,
             "model_file": str(self.model_file),
             "sha256": self.digest or self.sha256,
+            "extra_files": [
+                {"file": str(path), "sha256": actual or expected}
+                for (path, expected), actual in zip(
+                    self.extra_files,
+                    self.extra_digests or [""] * len(self.extra_files),
+                    strict=True,
+                )
+            ],
             "hf_repo": self.hf_repo,
             "hf_revision": self.hf_revision,
             "flags": list(self.flags),
@@ -355,19 +405,41 @@ class LlamaServer:
         self.close()
 
 
+class ExtraFile(BaseModel):
+    """Another file of a multi-file GGUF (``extra_files`` of a server block).
+
+    Attributes
+    ----------
+    file : str
+        Path (``~`` allowed); llama.cpp expects it next to ``model_file``
+        under its split name.
+    sha256 : str or None
+        Pinned sha256, checked before every start.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: str
+    sha256: str | None = None
+
+
 class ServerConfig(BaseModel):
     """``server`` block of a llama-server model in ``configs/models.yaml``.
 
     Attributes
     ----------
     model_file : str
-        GGUF path (``~`` allowed); kept outside the repository.
+        GGUF path (``~`` allowed); kept outside the repository. For a
+        multi-file GGUF, the first file.
     sha256 : str or None
         Pinned sha256 of the file, checked before every start.
+    extra_files : list[ExtraFile]
+        The other files of a multi-file GGUF, each with its pinned sha256.
     hf_repo, hf_revision : str or None
         Hugging Face repository and commit the file was downloaded from.
     binary : str
-        ``llama-server`` executable.
+        ``llama-server`` executable: a name on ``PATH`` or a path (``~``
+        allowed), so a model can pin its own build.
     flags : list[str]
         Command-line flags besides model, host and port.
     startup_timeout_s : float
@@ -378,6 +450,7 @@ class ServerConfig(BaseModel):
 
     model_file: str
     sha256: str | None = None
+    extra_files: list[ExtraFile] = Field(default_factory=list)
     hf_repo: str | None = None
     hf_revision: str | None = None
     binary: str = DEFAULT_BINARY
@@ -397,6 +470,7 @@ class ServerConfig(BaseModel):
             sha256=self.sha256,
             flags=self.flags,
             binary=self.binary,
+            extra_files=[(f.file, f.sha256) for f in self.extra_files],
             hf_repo=self.hf_repo,
             hf_revision=self.hf_revision,
             startup_timeout_s=self.startup_timeout_s,
