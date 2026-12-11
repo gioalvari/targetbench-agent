@@ -25,14 +25,42 @@ models:
     pricing: "OpenRouter list price Dec 2026: $0.024/M input, $0.144/M output tokens; accounting uses usage.cost"
 
   - id: qwen3.5-9b
-    provider: ollama
-    model: qwen3.5:9b
+    provider: llama_server
+    model: Qwen3.5-9B-Q4_K_M
     max_tokens: 4096
     temperature: 0.0
     seed: 0
     logprobs: true
-    think: false
-    num_ctx: 16384
-    keep_alive: 2m
-    timeout_s: 600
-    pricing: "local (Ollama), cost 0; report tokens and seconds"
+    # Qwen3.5 chat template switch: thinking off (an empty <think></think>
+    # block is pre-filled by the template).
+    chat_template_kwargs:
+      enable_thinking: false
+    # llama.cpp llama-server (brew llama.cpp, build 9860) started by the
+    # harness on 127.0.0.1 and an ephemeral port; the GGUF's sha256 is
+    # checked before every start (PROTOCOL.md A4).
+    server:
+      model_file: ~/models/Qwen3.5-9B-Q4_K_M.gguf
+      hf_repo: unsloth/Qwen3.5-9B-GGUF
+      hf_revision: 3885219b6810b007914f3a7950a8d1b469d598a5
+      sha256: 03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8
+      flags: [--ctx-size, "32768", --parallel, "1", --no-cache-prompt,
+              --flash-attn, "on", --jinja, --no-webui]
+    timeout_s: 900
+    pricing: "local (llama-server), cost 0; report tokens and seconds"
+
+# Dense retriever of the RAG index (PROTOCOL.md A2, embedder replaced by A4).
+# A separate llama-server in embedding mode; vectors are L2-normalised
+# client-side.
+embedder:
+  model: nomic-embed-text-v1.5.f16
+  query_prefix: "search_query: "
+  doc_prefix: "search_document: "
+  server:
+    model_file: ~/models/nomic-embed-text-v1.5.f16.gguf
+    hf_repo: nomic-ai/nomic-embed-text-v1.5-GGUF
+    hf_revision: 0188c9bf409793f810680a5a431e7b899c46104c
+    sha256: f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb
+    # 4 slots x 2048 tokens (the model's training context); the physical
+    # batch must hold a whole input (non-causal model).
+    flags: [--embedding, --pooling, mean, --ctx-size, "8192", --parallel, "4",
+            --batch-size, "2048", --ubatch-size, "2048", --no-webui]

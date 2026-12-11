@@ -1,4 +1,4 @@
-"""Tests for the OpenRouter and Ollama chat clients (mocked HTTP, no network)."""
+"""Tests for the OpenRouter and llama-server chat clients (mocked HTTP)."""
 
 import json
 from pathlib import Path
@@ -10,9 +10,9 @@ import pytest
 from targetbench.llm import (
     OPENROUTER_KEY_ENV,
     ChatResult,
+    LlamaServerClient,
     LLMError,
     ModelConfig,
-    OllamaClient,
     OpenRouterClient,
     ToolCall,
     Usage,
@@ -214,108 +214,158 @@ def test_openrouter_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert KEY not in repr(client)
 
 
-def _ollama(recorder: Recorder, **kwargs: Any) -> OllamaClient:
-    return OllamaClient(
-        "qwen3.5:9b",
+class FakeServer:
+    """Managed-server stand-in."""
+
+    def __init__(self) -> None:
+        self.started = 0
+        self.closed = False
+
+    @property
+    def url(self) -> str:
+        return "http://127.0.0.1:5555"
+
+    def start(self) -> "FakeServer":
+        self.started += 1
+        return self
+
+    def info(self) -> dict[str, Any]:
+        return {"backend": "llama-server", "version": "9860 (fdb1db877)"}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _llama(recorder: Recorder, **kwargs: Any) -> LlamaServerClient:
+    options: dict[str, Any] = {"server": FakeServer(), **kwargs}
+    return LlamaServerClient(
+        "Qwen3.5-9B-Q4_K_M",
         transport=httpx.MockTransport(recorder),
         sleep=lambda s: None,
-        **kwargs,
+        **options,
     )
 
 
-def test_ollama_chat_payload_and_parsing() -> None:
-    reply = {
-        "model": "qwen3.5:9b",
-        "message": {
-            "role": "assistant",
-            "content": '{"answer": "up"}',
-            "thinking": "hmm",
-            "tool_calls": [
-                {"function": {"name": "search_target", "arguments": {"query": "X"}}}
-            ],
-        },
-        "prompt_eval_count": 200,
-        "eval_count": 12,
-        "done_reason": "stop",
-        "logprobs": [{"token": '{"', "logprob": -0.01}, {"token": "x"}],
+def _ls_body(**message: Any) -> dict[str, Any]:
+    return {
+        "model": "gpt-3.5-turbo",
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": "", **message},
+                "logprobs": {
+                    "content": [
+                        {
+                            "id": 248058,
+                            "token": "<tool_call>",
+                            "bytes": [60],
+                            "logprob": -0.003,
+                            "top_logprobs": [],
+                        }
+                    ]
+                },
+            }
+        ],
+        "usage": {"prompt_tokens": 3855, "completion_tokens": 42},
     }
-    recorder = Recorder(httpx.Response(200, json=reply))
-    client = _ollama(recorder, think=False, num_ctx=8192, keep_alive="1m")
+
+
+def test_llama_server_chat_payload_and_parsing() -> None:
+    raw_call = {
+        "type": "function",
+        "id": "VMp65G9dZoO9",
+        "function": {"name": "search_target", "arguments": '{"query":"X"}'},
+    }
+    recorder = Recorder(
+        httpx.Response(
+            200, json=_ls_body(tool_calls=[raw_call], reasoning_content="hmm")
+        )
+    )
+    client = _llama(recorder, chat_template_kwargs={"enable_thinking": False})
+    assert client.server is not None and client.server.started == 1
     result = client.chat(
         [{"role": "user", "content": "q"}], TOOLS, max_tokens=99, logprobs=True
     )
+    request = recorder.requests[0]
+    assert str(request.url) == "http://127.0.0.1:5555/v1/chat/completions"
     body = recorder.body()
-    assert recorder.requests[0].url.path == "/api/chat"
-    assert body["think"] is False and body["keep_alive"] == "1m"
-    assert body["stream"] is False and body["logprobs"] is True
-    assert body["options"] == {
-        "temperature": 0.0,
-        "num_ctx": 8192,
-        "num_predict": 99,
-        "seed": 0,
-    }
-    assert body["tools"] == TOOLS
-    assert result.text == '{"answer": "up"}' and result.reasoning == "hmm"
-    assert result.usage.prompt_tokens == 200 and result.usage.completion_tokens == 12
-    assert result.cost_usd == 0.0 and result.provider == "ollama"
-    assert result.finish_reason == "stop"
-    assert result.logprobs is not None and len(result.logprobs) == 1
-    assert result.tool_calls[0].id == "call_0"
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["max_tokens"] == 99 and body["temperature"] == 0.0
+    assert body["seed"] == 0 and body["logprobs"] is True
+    assert body["stream"] is False and body["tools"] == TOOLS
+    assert result.tool_calls == [
+        ToolCall(id="VMp65G9dZoO9", name="search_target", arguments={"query": "X"})
+    ]
+    assert result.reasoning == "hmm" and result.text == ""
+    assert result.usage == Usage(prompt_tokens=3855, completion_tokens=42)
+    assert result.cost_usd == 0.0 and result.provider == "llama_server"
+    assert result.model == "Qwen3.5-9B-Q4_K_M"
+    assert result.finish_reason == "tool_calls"
+    assert result.logprobs is not None and result.logprobs[0].token == "<tool_call>"
     message = client.assistant_message(result)
-    assert message["tool_calls"][0]["function"]["arguments"] == {"query": "X"}
-    assert client.tool_message(result.tool_calls[0], "res") == {
-        "role": "tool",
-        "tool_name": "search_target",
-        "content": "res",
-    }
-    assert client.assistant_message(ChatResult(text="t"))["content"] == "t"
+    assert message["tool_calls"][0]["function"]["arguments"] == '{"query": "X"}'
+    assert client.tool_message(result.tool_calls[0], "res")["tool_call_id"] == (
+        "VMp65G9dZoO9"
+    )
+    assert client.model_info()["version"] == "9860 (fdb1db877)"
+    client.close()
+    assert client.server.closed
 
 
-def test_ollama_defaults_retry_and_unload() -> None:
+def test_llama_server_defaults_and_retries() -> None:
     recorder = Recorder(
         httpx.ReadTimeout("slow"),
-        httpx.Response(500, text="model load failed"),
-        httpx.Response(200, json={"message": {"content": "hi"}}),
-        httpx.Response(200, json={}),
+        httpx.Response(500, text="Failed to parse tool call"),
+        httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]}),
     )
-    client = _ollama(recorder, think=None)
+    client = _llama(recorder)
     result = client.chat([{"role": "user", "content": "q"}], seed=None)
     body = recorder.body()
-    assert "think" not in body and "tools" not in body and "logprobs" not in body
-    assert "seed" not in body["options"]
-    assert result.retries == 2 and result.logprobs is None
-    assert result.model == "qwen3.5:9b"
-    client.close()
-    assert recorder.body() == {"model": "qwen3.5:9b", "keep_alive": 0}
+    assert "seed" not in body and "tools" not in body and "logprobs" not in body
+    assert "chat_template_kwargs" not in body
+    assert result.retries == 2 and result.logprobs is None and result.text == "hi"
+    assert result.usage == Usage()
 
 
-def test_ollama_unload_failure_is_logged() -> None:
-    recorder = Recorder(httpx.ConnectError("down"))
-    _ollama(recorder).close()
-    assert len(recorder.requests) == 1
-
-
-def test_ollama_model_info() -> None:
-    tags = {
-        "models": [
-            {"name": "other:1b", "digest": "x"},
-            {
-                "name": "qwen3.5:9b",
-                "model": "qwen3.5:9b",
-                "digest": "abc123",
-                "size": 6600000000,
-                "details": {"quantization_level": "Q4_K_M"},
-            },
-        ]
+def test_llama_server_errors() -> None:
+    overflow = {
+        "error": {
+            "code": 400,
+            "message": "request (40012 tokens) exceeds the available context size "
+            "(32768 tokens), try increasing it",
+            "type": "exceed_context_size_error",
+            "n_prompt_tokens": 40012,
+            "n_ctx": 32768,
+        }
     }
-    client = _ollama(Recorder(httpx.Response(200, json=tags)))
-    info = client.model_info()
-    assert info["digest"] == "abc123"
-    assert info["details"] == {"quantization_level": "Q4_K_M"}
-    assert (
-        _ollama(Recorder(httpx.Response(200, json={"models": []}))).model_info() == {}
+    recorder = Recorder(
+        httpx.Response(400, json=overflow),
+        httpx.Response(400, text="bad request"),
+        httpx.Response(200, json={"choices": []}),
     )
-    assert _ollama(Recorder(httpx.Response(500))).model_info() == {}
+    client = _llama(recorder)
+    with pytest.raises(LLMError, match="context overflow: HTTP 400") as info:
+        client.chat([{"role": "user", "content": "q"}])
+    assert info.value.retries == 0 and len(recorder.requests) == 1
+    with pytest.raises(LLMError, match="HTTP 400: bad request"):
+        client.chat([{"role": "user", "content": "q"}])
+    with pytest.raises(LLMError, match="no choices"):
+        client.chat([{"role": "user", "content": "q"}])
+
+
+def test_llama_server_unmanaged() -> None:
+    recorder = Recorder()
+    client = LlamaServerClient(
+        "m", base_url="http://127.0.0.1:7777", transport=httpx.MockTransport(recorder)
+    )
+    assert client.server is None
+    assert client.model_info() == {
+        "backend": "llama-server",
+        "base_url": "http://127.0.0.1:7777",
+    }
+    client.close()
+    with pytest.raises(ValueError, match="server or a base_url"):
+        LlamaServerClient("m")
 
 
 def test_parse_tool_call_variants() -> None:
@@ -339,16 +389,39 @@ def test_models_config(tmp_path: Path) -> None:
     models = load_models(ROOT / "configs" / "models.yaml")
     assert set(models) == {"qwen4-35b-a3b", "qwen3.5-9b"}
     cloud, local = models["qwen4-35b-a3b"], models["qwen3.5-9b"]
-    assert cloud.provider == "openrouter" and local.provider == "ollama"
+    assert cloud.provider == "openrouter" and local.provider == "llama_server"
     assert cloud.max_tokens == local.max_tokens
     assert cloud.temperature == local.temperature == 0.0
-    assert local.think is False and cloud.reasoning == {"enabled": False}
-    assert isinstance(make_client(local), OllamaClient)
+    assert local.chat_template_kwargs == {"enable_thinking": False}
+    assert cloud.reasoning == {"enabled": False}
+    assert local.server is not None and local.server.sha256
+    assert "--no-cache-prompt" in local.server.flags
+    unmanaged = local.model_copy(update={"base_url": "http://127.0.0.1:1"})
+    client = make_client(unmanaged)
+    assert isinstance(client, LlamaServerClient) and client.server is None
+    client.close()
     duplicate = tmp_path / "models.yaml"
     duplicate.write_text(
         "models:\n"
-        "  - {id: a, provider: ollama, model: m}\n"
-        "  - {id: a, provider: ollama, model: n}\n"
+        "  - {id: a, provider: openrouter, model: m}\n"
+        "  - {id: a, provider: openrouter, model: n}\n"
     )
     with pytest.raises(ValueError, match="Duplicate"):
         load_models(duplicate)
+    with pytest.raises(ValueError, match="needs 'server' or 'base_url'"):
+        ModelConfig(id="x", provider="llama_server", model="m")
+
+
+def test_make_client_starts_the_configured_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeServer()
+    monkeypatch.setattr(
+        "targetbench.llama_server.ServerConfig.build", lambda self: fake
+    )
+    local = load_models(ROOT / "configs" / "models.yaml")["qwen3.5-9b"]
+    client = make_client(local)
+    assert isinstance(client, LlamaServerClient) and client.server is fake
+    assert fake.started == 1
+    client.close()
+    assert fake.closed

@@ -1,4 +1,4 @@
-"""Provider-agnostic chat clients: OpenRouter (cloud) and Ollama (local).
+"""Provider-agnostic chat clients: OpenRouter (cloud) and llama-server (local).
 
 Both clients implement :class:`ChatClient` and return a :class:`ChatResult`
 with the text, tool calls, token usage, cost, wall-clock latency, the model
@@ -9,9 +9,13 @@ backend returns them.
   ``/api/v1/chat/completions`` endpoint. The API key is read from
   ``OPENROUTER_API_KEY`` and only ever placed in the request header; it is
   never logged or written to disk. Cost is OpenRouter's ``usage.cost`` (USD).
-- :class:`OllamaClient` calls the native ``/api/chat`` endpoint, which
-  exposes ``num_ctx``, ``keep_alive`` and ``think``. Cost is 0; tokens come
-  from ``prompt_eval_count`` and ``eval_count``.
+- :class:`LlamaServerClient` calls llama.cpp ``llama-server``'s
+  OpenAI-compatible ``/v1/chat/completions`` endpoint on a server it starts
+  itself (:mod:`targetbench.llama_server`: pinned GGUF, ephemeral port on
+  127.0.0.1). Thinking is switched off per request with
+  ``chat_template_kwargs``. Cost is 0. A prompt longer than the server's
+  context is an error (``exceed_context_size_error``), never truncated or
+  retried.
 
 Retries follow PROTOCOL.md section 8: only on transport errors, timeouts,
 HTTP 429 and 5xx, at most 5 with exponential backoff, never on content.
@@ -27,19 +31,19 @@ from typing import Any, Literal, Protocol
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from targetbench.llama_server import ManagedServer, ServerConfig
 from targetbench.logging import get_logger
 
 logger = get_logger(__name__)
 
 Message = dict[str, Any]
 ToolSchema = dict[str, Any]
-Provider = Literal["openrouter", "ollama"]
+Provider = Literal["openrouter", "llama_server"]
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
-OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODELS_CONFIG = Path("configs/models.yaml")
 # PROTOCOL.md section 8: up to 5 retries with exponential backoff.
 RETRY_DELAYS_S = (2.0, 4.0, 8.0, 16.0, 32.0)
@@ -158,7 +162,7 @@ class ChatResult(BaseModel):
     model : str
         Model id returned by the backend.
     provider : str
-        Backend (``ollama``) or upstream provider name (OpenRouter).
+        Backend (``llama_server``) or upstream provider name (OpenRouter).
     logprobs : list[TokenLogprob] or None
         Logprobs of the content tokens, when available.
     finish_reason : str
@@ -218,7 +222,8 @@ def parse_tool_call(raw: Mapping[str, Any], index: int) -> ToolCall:
     Parameters
     ----------
     raw : Mapping[str, Any]
-        Tool call as returned by the backend (OpenAI or Ollama shape).
+        Tool call as returned by the backend (OpenAI shape; arguments may
+        also be an object).
     index : int
         Position in the turn, used to synthesise a missing id.
 
@@ -342,7 +347,53 @@ def _openai_logprobs(choice: Mapping[str, Any]) -> list[TokenLogprob] | None:
     ]
 
 
-class OpenRouterClient(_HttpBackend):
+class _OpenAIMessages:
+    """OpenAI-format history messages, shared by both clients."""
+
+    def assistant_message(self, result: ChatResult) -> Message:
+        """OpenAI-format assistant message (arguments as JSON strings).
+
+        Parameters
+        ----------
+        result : ChatResult
+            Turn to append.
+
+        Returns
+        -------
+        Message
+            Assistant message.
+        """
+        message: Message = {"role": "assistant", "content": result.text}
+        if result.tool_calls:
+            message["tool_calls"] = [
+                {
+                    "id": c.id,
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                }
+                for c in result.tool_calls
+            ]
+        return message
+
+    def tool_message(self, call: ToolCall, content: str) -> Message:
+        """OpenAI-format tool result message.
+
+        Parameters
+        ----------
+        call : ToolCall
+            Call being answered.
+        content : str
+            Tool output.
+
+        Returns
+        -------
+        Message
+            ``role: tool`` message keyed by the call id.
+        """
+        return {"role": "tool", "tool_call_id": call.id, "content": content}
+
+
+class OpenRouterClient(_OpenAIMessages, _HttpBackend):
     """Client for OpenRouter's OpenAI-compatible chat completions API.
 
     Parameters
@@ -505,68 +556,24 @@ class OpenRouterClient(_HttpBackend):
             retries=retries,
         )
 
-    def assistant_message(self, result: ChatResult) -> Message:
-        """OpenAI-format assistant message (arguments as JSON strings).
 
-        Parameters
-        ----------
-        result : ChatResult
-            Turn to append.
-
-        Returns
-        -------
-        Message
-            Assistant message.
-        """
-        message: Message = {"role": "assistant", "content": result.text}
-        if result.tool_calls:
-            message["tool_calls"] = [
-                {
-                    "id": c.id,
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
-                }
-                for c in result.tool_calls
-            ]
-        return message
-
-    def tool_message(self, call: ToolCall, content: str) -> Message:
-        """OpenAI-format tool result message.
-
-        Parameters
-        ----------
-        call : ToolCall
-            Call being answered.
-        content : str
-            Tool output.
-
-        Returns
-        -------
-        Message
-            ``role: tool`` message keyed by the call id.
-        """
-        return {"role": "tool", "tool_call_id": call.id, "content": content}
+CONTEXT_OVERFLOW_ERROR = "exceed_context_size_error"
 
 
-class OllamaClient(_HttpBackend):
-    """Client for Ollama's native ``/api/chat`` endpoint.
-
-    The native API is used instead of the OpenAI-compatible one because it
-    exposes ``num_ctx`` (Ollama silently truncates beyond it), ``keep_alive``
-    and ``think``.
+class LlamaServerClient(_OpenAIMessages, _HttpBackend):
+    """Client for llama.cpp ``llama-server`` (OpenAI-compatible chat API).
 
     Parameters
     ----------
     model : str
-        Ollama model tag, e.g. ``qwen3.5:9b``.
-    think : bool, str or None
-        Ollama ``think`` setting; ``None`` leaves the model default.
-    num_ctx : int
-        Context window.
-    keep_alive : str
-        How long Ollama keeps the model loaded between requests.
-    base_url : str
-        Server URL.
+        Model name recorded with each result (the server serves one model).
+    server : ManagedServer or None
+        Server to start and own (stopped by :meth:`close`).
+    base_url : str or None
+        URL of a server started elsewhere (not managed); used when
+        ``server`` is ``None``.
+    chat_template_kwargs : Mapping or None
+        Sent with every request, e.g. ``{"enable_thinking": false}``.
     timeout_s : float
         Per-request timeout.
     transport : httpx.BaseTransport or None
@@ -575,32 +582,40 @@ class OllamaClient(_HttpBackend):
         Backoff before each retry.
     sleep : Callable[[float], None]
         Sleep function (injectable for tests).
+
+    Raises
+    ------
+    ValueError
+        Neither ``server`` nor ``base_url`` given.
     """
 
-    provider = "ollama"
+    provider = "llama_server"
 
     def __init__(
         self,
         model: str,
         *,
-        think: bool | str | None = False,
-        num_ctx: int = 16384,
-        keep_alive: str = "2m",
-        base_url: str = OLLAMA_URL,
-        timeout_s: float = 600.0,
+        server: ManagedServer | None = None,
+        base_url: str | None = None,
+        chat_template_kwargs: Mapping[str, Any] | None = None,
+        timeout_s: float = 900.0,
         transport: httpx.BaseTransport | None = None,
         retry_delays_s: Sequence[float] = RETRY_DELAYS_S,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        """Create the client (no proxy for localhost)."""
+        """Start the server if one is given, then connect (no proxy)."""
+        if server is None and base_url is None:
+            raise ValueError("LlamaServerClient needs a server or a base_url")
+        self.server = server.start() if server is not None else None
+        url = self.server.url if self.server is not None else str(base_url)
         http = httpx.Client(
-            base_url=base_url, timeout=timeout_s, trust_env=False, transport=transport
+            base_url=url, timeout=timeout_s, trust_env=False, transport=transport
         )
         super().__init__(http, retry_delays_s, sleep)
         self.model = model
-        self.think = think
-        self.num_ctx = num_ctx
-        self.keep_alive = keep_alive
+        self.chat_template_kwargs = (
+            dict(chat_template_kwargs) if chat_template_kwargs is not None else None
+        )
 
     def chat(
         self,
@@ -617,142 +632,96 @@ class OllamaClient(_HttpBackend):
         Parameters
         ----------
         messages : Sequence[Message]
-            Conversation.
+            OpenAI-format conversation.
         tools : Sequence[ToolSchema] or None
             OpenAI-format function tools.
         max_tokens : int
-            Output cap (``num_predict``, thinking included).
+            Output cap.
         temperature : float
             Sampling temperature.
         seed : int or None
             Sampling seed.
         logprobs : bool
-            Request token logprobs.
+            Request content-token logprobs.
 
         Returns
         -------
         ChatResult
             Parsed turn; cost 0.
+
+        Raises
+        ------
+        LLMError
+            Request failed for good; a prompt longer than the context is
+            reported as ``context overflow`` without retries.
         """
-        options: dict[str, Any] = {
-            "temperature": temperature,
-            "num_ctx": self.num_ctx,
-            "num_predict": max_tokens,
-        }
-        if seed is not None:
-            options["seed"] = seed
         payload: dict[str, Any] = {
             "model": self.model,
-            "stream": False,
-            "keep_alive": self.keep_alive,
-            "options": options,
             "messages": list(messages),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": False,
         }
-        if self.think is not None:
-            payload["think"] = self.think
+        if seed is not None:
+            payload["seed"] = seed
         if tools:
             payload["tools"] = list(tools)
         if logprobs:
             payload["logprobs"] = True
+        if self.chat_template_kwargs is not None:
+            payload["chat_template_kwargs"] = self.chat_template_kwargs
         start = time.perf_counter()
-        data, retries = self._post("/api/chat", payload)
+        try:
+            data, retries = self._post("/v1/chat/completions", payload)
+        except LLMError as exc:
+            if CONTEXT_OVERFLOW_ERROR in str(exc):
+                raise LLMError(f"context overflow: {exc}", exc.retries) from exc
+            raise
         latency = time.perf_counter() - start
-        message = data.get("message") or {}
-        raw_logprobs = data.get("logprobs")
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMError(f"llama-server returned no choices: {data!s:.300}", retries)
+        choice = choices[0]
+        message = choice.get("message") or {}
+        usage = data.get("usage") or {}
         return ChatResult(
             text=message.get("content") or "",
-            reasoning=message.get("thinking") or "",
+            reasoning=message.get("reasoning_content") or "",
             tool_calls=[
                 parse_tool_call(c, i)
                 for i, c in enumerate(message.get("tool_calls") or [])
             ],
             usage=Usage(
-                prompt_tokens=int(data.get("prompt_eval_count") or 0),
-                completion_tokens=int(data.get("eval_count") or 0),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
             ),
             cost_usd=0.0,
             latency_s=latency,
-            model=str(data.get("model") or self.model),
+            model=self.model,
             provider=self.provider,
-            logprobs=[
-                TokenLogprob(token=str(t.get("token", "")), logprob=float(t["logprob"]))
-                for t in raw_logprobs
-                if t.get("logprob") is not None
-            ]
-            if raw_logprobs
-            else None,
-            finish_reason=str(data.get("done_reason") or ""),
+            logprobs=_openai_logprobs(choice),
+            finish_reason=str(choice.get("finish_reason") or ""),
             retries=retries,
         )
 
-    def assistant_message(self, result: ChatResult) -> Message:
-        """Ollama-format assistant message (arguments as objects).
-
-        Parameters
-        ----------
-        result : ChatResult
-            Turn to append.
-
-        Returns
-        -------
-        Message
-            Assistant message.
-        """
-        message: Message = {"role": "assistant", "content": result.text}
-        if result.tool_calls:
-            message["tool_calls"] = [
-                {"function": {"name": c.name, "arguments": c.arguments}}
-                for c in result.tool_calls
-            ]
-        return message
-
-    def tool_message(self, call: ToolCall, content: str) -> Message:
-        """Ollama-format tool result message.
-
-        Parameters
-        ----------
-        call : ToolCall
-            Call being answered.
-        content : str
-            Tool output.
-
-        Returns
-        -------
-        Message
-            ``role: tool`` message keyed by the tool name.
-        """
-        return {"role": "tool", "tool_name": call.name, "content": content}
-
     def model_info(self) -> dict[str, Any]:
-        """Digest, size and quantisation of the model from ``/api/tags``.
+        """Provenance of the server: build, GGUF file, sha256, repo, flags.
 
         Returns
         -------
         dict
-            ``name``, ``digest``, ``size`` and ``details`` of the installed
-            model, or an empty dict when it is not listed or the server is
-            unreachable.
+            :meth:`LlamaServer.info`, or ``{"base_url": ...}`` for a server
+            started elsewhere.
         """
-        try:
-            response = self._http.get("/api/tags")
-            response.raise_for_status()
-            models = response.json().get("models") or []
-        except (httpx.HTTPError, ValueError):
-            return {}
-        for entry in models:
-            if self.model in (entry.get("name"), entry.get("model")):
-                return {k: entry.get(k) for k in ("name", "digest", "size", "details")}
-        return {}
+        if self.server is None:
+            return {"backend": "llama-server", "base_url": str(self._http.base_url)}
+        return self.server.info()
 
     def close(self) -> None:
-        """Evict the model from memory, then close the connection pool."""
-        try:
-            self._http.post(
-                "/api/generate", json={"model": self.model, "keep_alive": 0}
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("could not unload %s: %s", self.model, exc)
+        """Close the connection pool and stop the server if it is ours."""
         super().close()
+        if self.server is not None:
+            self.server.close()
 
 
 class ModelConfig(BaseModel):
@@ -762,10 +731,11 @@ class ModelConfig(BaseModel):
     ----------
     id : str
         Short id used on the command line and in run ids.
-    provider : {"openrouter", "ollama"}
+    provider : {"openrouter", "llama_server"}
         Backend.
     model : str
-        Backend model name (OpenRouter slug or Ollama tag).
+        Backend model name (OpenRouter slug; for llama-server a name
+        recorded with each result).
     max_tokens : int
         Output cap per request, the same across conditions.
     temperature : float
@@ -774,18 +744,17 @@ class ModelConfig(BaseModel):
         Sampling seed where supported.
     logprobs : bool
         Request token logprobs (exploratory calibration).
-    think : bool, str or None
-        Ollama ``think`` setting.
-    num_ctx : int
-        Ollama context window.
-    keep_alive : str
-        Ollama keep-alive between requests.
+    chat_template_kwargs : dict or None
+        llama-server chat template switches (``enable_thinking``).
+    server : ServerConfig or None
+        llama-server process settings (pinned GGUF, flags).
     reasoning : dict or None
         OpenRouter ``reasoning`` object.
     provider_routing : dict
         OpenRouter ``provider`` routing object.
     base_url : str or None
-        Override of the backend URL.
+        Override of the backend URL (llama-server: use a server started
+        elsewhere instead of ``server``).
     timeout_s : float
         Per-request timeout.
     pricing : str
@@ -801,14 +770,20 @@ class ModelConfig(BaseModel):
     temperature: float = 0.0
     seed: int | None = 0
     logprobs: bool = False
-    think: bool | str | None = None
-    num_ctx: int = Field(default=16384, ge=2048)
-    keep_alive: str = "2m"
+    chat_template_kwargs: dict[str, Any] | None = None
+    server: ServerConfig | None = None
     reasoning: dict[str, Any] | None = None
     provider_routing: dict[str, Any] = Field(default_factory=dict)
     base_url: str | None = None
     timeout_s: float = 600.0
     pricing: str = ""
+
+    @model_validator(mode="after")
+    def _local_server(self) -> "ModelConfig":
+        """A llama-server model needs a ``server`` block or a ``base_url``."""
+        if self.provider == "llama_server" and not (self.server or self.base_url):
+            raise ValueError(f"{self.id}: llama_server needs 'server' or 'base_url'")
+        return self
 
 
 def load_models(path: Path = DEFAULT_MODELS_CONFIG) -> dict[str, ModelConfig]:
@@ -854,7 +829,8 @@ def make_client(
     Returns
     -------
     ChatClient
-        :class:`OpenRouterClient` or :class:`OllamaClient`.
+        :class:`OpenRouterClient` or :class:`LlamaServerClient` (which
+        starts its server).
     """
     if config.provider == "openrouter":
         return OpenRouterClient(
@@ -865,12 +841,11 @@ def make_client(
             timeout_s=config.timeout_s,
             transport=transport,
         )
-    return OllamaClient(
+    return LlamaServerClient(
         config.model,
-        think=config.think,
-        num_ctx=config.num_ctx,
-        keep_alive=config.keep_alive,
-        base_url=config.base_url or OLLAMA_URL,
+        server=config.server.build() if config.server and not config.base_url else None,
+        base_url=config.base_url,
+        chat_template_kwargs=config.chat_template_kwargs,
         timeout_s=config.timeout_s,
         transport=transport,
     )

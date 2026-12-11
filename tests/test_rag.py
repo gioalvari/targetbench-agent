@@ -17,14 +17,17 @@ from targetbench.rag import cards as rc
 from targetbench.rag import index as ri
 from targetbench.rag.bm25 import BM25, tokenize, top_n
 from targetbench.rag.embed import (
-    OllamaEmbedder,
+    EmbedderConfig,
+    LlamaServerEmbedder,
     embed_documents,
     embed_query,
+    load_embedder_config,
     normalise,
 )
 from targetbench.store import Store
 from tests import synthetic
 
+ROOT = Path(__file__).resolve().parents[1]
 DIM = 32
 
 
@@ -219,77 +222,90 @@ def test_rrf() -> None:
 # ---------------------------------------------------------------- embedder
 
 
-def _ollama(handler: Any) -> OllamaEmbedder:
-    return OllamaEmbedder(
-        "nomic-embed-text",
+class FakeServer:
+    """Managed-server stand-in."""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    @property
+    def url(self) -> str:
+        return "http://127.0.0.1:5556"
+
+    def start(self) -> "FakeServer":
+        return self
+
+    def info(self) -> dict[str, Any]:
+        return {"backend": "llama-server", "sha256": "abc", "version": "9860"}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+EMBED_CONFIG = EmbedderConfig(
+    model="nomic-embed-text-v1.5.f16",
+    query_prefix="search_query: ",
+    doc_prefix="search_document: ",
+    server={"model_file": "~/models/x.gguf", "flags": ["--embedding"]},
+)
+
+
+def _llama(handler: Any, server: FakeServer | None = None) -> LlamaServerEmbedder:
+    return LlamaServerEmbedder(
+        EMBED_CONFIG,
+        server=server or FakeServer(),
         transport=httpx.MockTransport(handler),
         retry_delays_s=(0.0, 0.0),
         sleep=lambda s: None,
     )
 
 
-def test_ollama_embedder() -> None:
+def test_llama_server_embedder() -> None:
     seen: list[dict[str, Any]] = []
     failures = iter([True, False])
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/tags":
-            return httpx.Response(
-                200,
-                json={
-                    "models": [
-                        {"name": "other:latest", "digest": "x"},
-                        {
-                            "name": "nomic-embed-text:latest",
-                            "model": "nomic-embed-text:latest",
-                            "digest": "abc",
-                            "size": 1,
-                            "details": {"family": "nomic-bert"},
-                        },
-                    ]
-                },
-            )
+        assert request.url.path == "/v1/embeddings"
         body = json.loads(request.content)
         seen.append(body)
-        if not body["input"]:
-            return httpx.Response(200, json={"embeddings": []})
         if next(failures, False):
             return httpx.Response(503, text="busy")
-        return httpx.Response(
-            200, json={"embeddings": [[3.0, 4.0] for _ in body["input"]]}
-        )
+        # Out of order on purpose: rows are sorted by index.
+        data = [
+            {"index": i, "embedding": [3.0, 4.0] if i == 0 else [0.0, 2.0]}
+            for i in range(len(body["input"]))
+        ]
+        return httpx.Response(200, json={"data": data[::-1]})
 
-    embedder = _ollama(handler)
+    server = FakeServer()
+    embedder = _llama(handler, server)
     assert embedder.query_prefix == "search_query: "
     vectors = embed_documents(embedder, ["a", "b"])
-    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.6, 0.8]])
+    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
     assert seen[-1]["input"] == ["search_document: a", "search_document: b"]
-    assert seen[-1]["truncate"] is True
+    assert seen[-1]["encoding_format"] == "float"
     np.testing.assert_allclose(embed_query(embedder, "q"), [0.6, 0.8])
     assert seen[-1]["input"] == ["search_query: q"]
-    assert embedder.info()["digest"] == "abc"
+    info = embedder.info()
+    assert info["digest"] == "abc" and info["details"]["version"] == "9860"
     embedder.close()
-    assert seen[-1] == {"model": "nomic-embed-text", "input": [], "keep_alive": 0}
+    assert server.closed
 
 
-def test_ollama_embedder_errors() -> None:
+def test_llama_server_embedder_errors(tmp_path: Path) -> None:
     def short(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/tags":
-            return httpx.Response(500)
-        return httpx.Response(200, json={"embeddings": []})
+        return httpx.Response(200, json={"data": []})
 
-    embedder = _ollama(short)
     with pytest.raises(LLMError, match="expected 1 embeddings"):
-        embedder.embed(["x"])
-    assert embedder.info() == {}
-    other = OllamaEmbedder("custom-model", transport=httpx.MockTransport(short))
-    assert (other.query_prefix, other.doc_prefix) == ("", "")
-
-    def down(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused")
-
-    _ollama(down).close()  # unloading never raises
+        _llama(short).embed(["x"])
     assert normalise(np.zeros((1, 2))).tolist() == [[0.0, 0.0]]
+    config = load_embedder_config(ROOT / "configs" / "models.yaml")
+    assert config.doc_prefix == "search_document: " and config.server.sha256
+    assert "--embedding" in config.server.flags
+    empty = tmp_path / "models.yaml"
+    empty.write_text("models: []\n")
+    with pytest.raises(ValueError, match="no 'embedder'"):
+        load_embedder_config(empty)
 
 
 # ---------------------------------------------------------------- index
@@ -343,7 +359,7 @@ def test_build_index_resumes(cards: list[rc.Card], tmp_path: Path) -> None:
 def test_build_index_needs_model(cards: list[rc.Card], tmp_path: Path) -> None:
     rc.write_cards(cards, tmp_path / rc.CARDS_NAME)
     missing = HashEmbedder(digest="")
-    with pytest.raises(ValueError, match="ollama pull"):
+    with pytest.raises(ValueError, match="download its GGUF"):
         ri.build_index(tmp_path, missing)
 
 
@@ -380,16 +396,27 @@ def test_retriever_guards(
         ri.HybridRetriever(tmp_path, HashEmbedder())
     with pytest.raises(ValueError, match="digest"):
         ri.HybridRetriever(rag_dir, HashEmbedder(digest="other"))
+    # An index without llama-server settings (e.g. built with Ollama).
+    with pytest.raises(ValueError, match="cannot be started"):
+        ri.HybridRetriever(rag_dir)
     created: list[HashEmbedder] = []
 
-    def factory(model: str) -> HashEmbedder:
-        created.append(HashEmbedder(model, digest="stale"))
+    def factory(config: EmbedderConfig) -> HashEmbedder:
+        created.append(HashEmbedder(config.model, digest="stale"))
         return created[-1]
 
-    monkeypatch.setattr(ri, "OllamaEmbedder", factory)
+    monkeypatch.setattr(ri, "LlamaServerEmbedder", factory)
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    for path in rag_dir.iterdir():
+        (configured / path.name).write_bytes(path.read_bytes())
+    meta_path = configured / ri.INDEX_META_NAME
+    meta = json.loads(meta_path.read_text())
+    meta["embedder"]["config"] = EMBED_CONFIG.model_dump(mode="json")
+    meta_path.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="rebuild"):
-        ri.HybridRetriever(rag_dir)
-    assert created[0].model == "mock-embed" and created[0].closed
+        ri.HybridRetriever(configured)
+    assert created[0].model == EMBED_CONFIG.model and created[0].closed
 
     copy = tmp_path / "copy"
     copy.mkdir()
@@ -418,30 +445,44 @@ def test_cli_build_cards_and_index(
     assert result.exit_code == 0, result.output
     assert "gwas:" in result.output and (out / rc.CARDS_NAME).exists()
 
-    made: list[tuple[str, str | None]] = []
+    made: list[Path] = []
 
-    def fake(model: str, base_url: str | None) -> HashEmbedder:
-        made.append((model, base_url))
-        return HashEmbedder(model, digest="" if model == "absent" else "dg")
+    def fake(models_config: Path) -> HashEmbedder:
+        made.append(models_config)
+        return HashEmbedder(digest="" if "absent" in models_config.name else "dg")
 
     monkeypatch.setattr(cli, "make_embedder", fake)
     result = runner.invoke(
         cli.app, ["build-index", "--rag-dir", str(out), "--batch-size", "8"]
     )
     assert result.exit_code == 0, result.output
-    assert "nomic-embed-text (dg" in result.output
+    assert "mock-embed (dg" in result.output
     assert (out / ri.INDEX_META_NAME).exists()
+    absent = tmp_path / "absent.yaml"
+    absent.write_text("models: []\n")
     result = runner.invoke(
-        cli.app, ["build-index", "--rag-dir", str(out), "--model", "absent"]
+        cli.app,
+        ["build-index", "--rag-dir", str(out), "--models-config", str(absent)],
     )
-    assert result.exit_code == 2 and "ollama pull" in result.output
-    assert made == [("nomic-embed-text", None), ("absent", None)]
+    assert result.exit_code == 2 and "download its GGUF" in result.output
+    assert made == [Path("configs/models.yaml"), absent]
+
+    def broken(models_config: Path) -> HashEmbedder:
+        raise ValueError("no 'embedder' block")
+
+    monkeypatch.setattr(cli, "make_embedder", broken)
+    result = runner.invoke(cli.app, ["build-index", "--rag-dir", str(out)])
+    assert result.exit_code == 2 and "no 'embedder' block" in result.output
 
 
-def test_make_embedder() -> None:
-    default = cli.make_embedder("nomic-embed-text", None)
-    custom = cli.make_embedder("mxbai-embed-large", "http://127.0.0.1:1")
-    assert isinstance(default, OllamaEmbedder) and default.doc_prefix
-    assert str(custom._http.base_url).startswith("http://127.0.0.1:1")
-    for embedder in (default, custom):
-        embedder._http.close()
+def test_make_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    import targetbench.rag.embed as re_
+
+    monkeypatch.setattr(
+        "targetbench.llama_server.ServerConfig.build", lambda self: FakeServer()
+    )
+    embedder = cli.make_embedder(ROOT / "configs" / "models.yaml")
+    assert isinstance(embedder, re_.LlamaServerEmbedder)
+    assert embedder.doc_prefix == "search_document: "
+    assert str(embedder._http.base_url).startswith("http://127.0.0.1:5556")
+    embedder.close()

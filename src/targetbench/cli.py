@@ -225,35 +225,33 @@ def build_cards_command(
     )
 
 
-def make_embedder(model: str, base_url: str | None) -> "Embedder":
-    """Build the Ollama embedder of ``tbench build-index`` (patched in tests).
+def make_embedder(models_config: Path) -> "Embedder":
+    """Build the embedder of ``tbench build-index`` (patched in tests).
 
     Parameters
     ----------
-    model : str
-        Ollama model tag.
-    base_url : str or None
-        Server URL (default local Ollama).
+    models_config : Path
+        YAML file with the ``embedder`` block.
 
     Returns
     -------
     Embedder
-        Ollama embedder.
+        A started llama-server embedder.
     """
-    from targetbench.rag.embed import OllamaEmbedder
+    from targetbench.rag.embed import LlamaServerEmbedder, load_embedder_config
 
-    if base_url:
-        return OllamaEmbedder(model, base_url=base_url)
-    return OllamaEmbedder(model)
+    return LlamaServerEmbedder(load_embedder_config(models_config))
+
+
+MODELS_CONFIG_OPTION = typer.Option(
+    Path("configs/models.yaml"), "--models-config", exists=True, dir_okay=False
+)
 
 
 @app.command("build-index")
 def build_index_command(
     rag_dir: Path | None = RAG_DIR_OPTION,
-    model: str = typer.Option(
-        "nomic-embed-text", "--model", help="Local Ollama embedding model."
-    ),
-    base_url: str | None = typer.Option(None, "--base-url", help="Ollama URL."),
+    models_config: Path = MODELS_CONFIG_OPTION,
     batch_size: int = typer.Option(32, "--batch-size", min=1),
     part_size: int = typer.Option(2048, "--part-size", min=1),
     pause: float = typer.Option(
@@ -261,9 +259,14 @@ def build_index_command(
     ),
 ) -> None:
     """Build the BM25 + dense RAG index (resumable) next to the cards."""
+    from targetbench.llama_server import LlamaServerError
     from targetbench.rag.index import build_index
 
-    embedder = make_embedder(model, base_url)
+    try:
+        embedder = make_embedder(models_config)
+    except (LlamaServerError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     try:
         meta = build_index(
             rag_dir or default_rag_dir(),
@@ -298,9 +301,7 @@ def run(
         None, "--limit", min=1, help="First N questions, round-robin over templates."
     ),
     run_id: str | None = typer.Option(None, "--run-id", help="Run directory name."),
-    models_config: Path = typer.Option(
-        Path("configs/models.yaml"), "--models-config", exists=True, dir_okay=False
-    ),
+    models_config: Path = MODELS_CONFIG_OPTION,
     runs_dir: Path = typer.Option(Path("runs"), "--runs-dir"),
     rag_dir: Path | None = RAG_DIR_OPTION,
     store: Path | None = STORE_OPTION,

@@ -1,31 +1,31 @@
 """Text embedders for the dense half of the RAG index.
 
-:class:`OllamaEmbedder` calls a local Ollama server (``/api/embed``) with
-the asymmetric prefixes its model expects (``search_query:`` /
-``search_document:`` for ``nomic-embed-text``). Vectors are L2-normalised so
-that cosine similarity is a dot product. Retries follow PROTOCOL.md section 8
-(transport errors, 429 and 5xx only).
+:class:`LlamaServerEmbedder` starts its own llama.cpp ``llama-server`` in
+embedding mode (``--embedding --pooling mean``) with a pinned GGUF file and
+calls ``/v1/embeddings``. Texts get the asymmetric prefixes the model expects
+(``search_query: `` / ``search_document: `` for ``nomic-embed-text``), set in
+``configs/models.yaml``. Vectors are L2-normalised client-side so that cosine
+similarity is a dot product, whatever the server returns. Retries follow
+PROTOCOL.md section 8 (transport errors, 429 and 5xx only).
 """
 
-import contextlib
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
 import numpy as np
+import yaml
+from pydantic import BaseModel, ConfigDict
 
-from targetbench.llm import OLLAMA_URL, RETRY_DELAYS_S, LLMError, _HttpBackend
-
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
-# (query prefix, document prefix) per model family.
-EMBED_PREFIXES = {
-    "nomic-embed-text": ("search_query: ", "search_document: "),
-    "mxbai-embed-large": (
-        "Represent this sentence for searching relevant passages: ",
-        "",
-    ),
-}
+from targetbench.llama_server import ManagedServer, ServerConfig
+from targetbench.llm import (
+    DEFAULT_MODELS_CONFIG,
+    RETRY_DELAYS_S,
+    LLMError,
+    _HttpBackend,
+)
 
 
 class Embedder(Protocol):
@@ -103,19 +103,64 @@ def embed_query(embedder: Embedder, text: str) -> np.ndarray:
     return vectors[0]
 
 
-class OllamaEmbedder(_HttpBackend):
-    """Embedder backed by a local Ollama model.
+class EmbedderConfig(BaseModel):
+    """``embedder`` block of ``configs/models.yaml``.
+
+    Attributes
+    ----------
+    model : str
+        Short model name recorded in the index.
+    query_prefix, doc_prefix : str
+        Prefixes of queries and documents.
+    server : ServerConfig
+        Pinned GGUF file and ``llama-server`` flags.
+    timeout_s : float
+        Per-request timeout.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    query_prefix: str = ""
+    doc_prefix: str = ""
+    server: ServerConfig
+    timeout_s: float = 300.0
+
+
+def load_embedder_config(path: Path = DEFAULT_MODELS_CONFIG) -> EmbedderConfig:
+    """Read the ``embedder`` block of a models YAML file.
 
     Parameters
     ----------
-    model : str, default "nomic-embed-text"
-        Ollama model tag.
-    base_url : str
-        Server URL.
-    keep_alive : str, default "5m"
-        How long Ollama keeps the model loaded between requests.
-    timeout_s : float
-        Per-request timeout.
+    path : Path, optional
+        YAML with a top-level ``embedder`` mapping.
+
+    Returns
+    -------
+    EmbedderConfig
+        Embedder settings.
+
+    Raises
+    ------
+    ValueError
+        The file has no ``embedder`` block.
+    """
+    raw = yaml.safe_load(path.read_text()) or {}
+    if "embedder" not in raw:
+        raise ValueError(f"{path} has no 'embedder' block")
+    return EmbedderConfig.model_validate(raw["embedder"])
+
+
+class LlamaServerEmbedder(_HttpBackend):
+    """Embedder backed by its own ``llama-server`` process.
+
+    Parameters
+    ----------
+    config : EmbedderConfig
+        Model, prefixes and server settings.
+    server : ManagedServer or None
+        Ready server (tests); default ``config.server.build()``, started
+        here and stopped by :meth:`close`.
     transport : httpx.BaseTransport or None
         Injectable transport (tests).
     retry_delays_s : Sequence[float]
@@ -124,28 +169,30 @@ class OllamaEmbedder(_HttpBackend):
         Sleep function (injectable for tests).
     """
 
-    provider = "ollama"
+    provider = "llama_server"
 
     def __init__(
         self,
-        model: str = DEFAULT_EMBED_MODEL,
+        config: EmbedderConfig,
         *,
-        base_url: str = OLLAMA_URL,
-        keep_alive: str = "5m",
-        timeout_s: float = 300.0,
+        server: ManagedServer | None = None,
         transport: httpx.BaseTransport | None = None,
         retry_delays_s: Sequence[float] = RETRY_DELAYS_S,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        """Create the client (no proxy for localhost)."""
+        """Start the server and connect to it (no proxy for localhost)."""
+        self.config = config
+        self.model = config.model
+        self.query_prefix = config.query_prefix
+        self.doc_prefix = config.doc_prefix
+        self.server = (server or config.server.build()).start()
         http = httpx.Client(
-            base_url=base_url, timeout=timeout_s, trust_env=False, transport=transport
+            base_url=self.server.url,
+            timeout=config.timeout_s,
+            trust_env=False,
+            transport=transport,
         )
         super().__init__(http, retry_delays_s, sleep)
-        self.model = model
-        self.keep_alive = keep_alive
-        family = model.split(":")[0]
-        self.query_prefix, self.doc_prefix = EMBED_PREFIXES.get(family, ("", ""))
 
     def embed(self, texts: Sequence[str]) -> np.ndarray:
         """Embed texts in one request.
@@ -158,7 +205,7 @@ class OllamaEmbedder(_HttpBackend):
         Returns
         -------
         numpy.ndarray
-            Unit vectors (n x d).
+            Unit vectors (n x d), in input order.
 
         Raises
         ------
@@ -166,43 +213,27 @@ class OllamaEmbedder(_HttpBackend):
             Request failed or returned the wrong number of vectors.
         """
         data, _ = self._post(
-            "/api/embed",
-            {
-                "model": self.model,
-                "input": list(texts),
-                "truncate": True,
-                "keep_alive": self.keep_alive,
-            },
+            "/v1/embeddings",
+            {"model": self.model, "input": list(texts), "encoding_format": "float"},
         )
-        vectors = data.get("embeddings") or []
-        if len(vectors) != len(texts):
-            raise LLMError(f"expected {len(texts)} embeddings, got {len(vectors)}")
-        return normalise(np.array(vectors, dtype=np.float32))
+        rows = sorted(data.get("data") or [], key=lambda d: int(d.get("index", 0)))
+        if len(rows) != len(texts):
+            raise LLMError(f"expected {len(texts)} embeddings, got {len(rows)}")
+        return normalise(np.array([r["embedding"] for r in rows], dtype=np.float32))
 
     def info(self) -> dict[str, Any]:
-        """Name, digest, size and details of the model from ``/api/tags``.
+        """Digest (GGUF sha256) and server provenance.
 
         Returns
         -------
         dict
-            Empty when the model is not installed or the server is down.
+            ``name``, ``digest`` and ``details`` (build, file, repo,
+            revision, flags).
         """
-        try:
-            response = self._http.get("/api/tags")
-            response.raise_for_status()
-            models = response.json().get("models") or []
-        except (httpx.HTTPError, ValueError):
-            return {}
-        names = {self.model, f"{self.model}:latest"}
-        for entry in models:
-            if names & {entry.get("name"), entry.get("model")}:
-                return {k: entry.get(k) for k in ("name", "digest", "size", "details")}
-        return {}
+        details = self.server.info()
+        return {"name": self.model, "digest": details.get("sha256"), "details": details}
 
     def close(self) -> None:
-        """Unload the model, then close the connection pool."""
-        with contextlib.suppress(httpx.HTTPError):
-            self._http.post(
-                "/api/embed", json={"model": self.model, "input": [], "keep_alive": 0}
-            )
+        """Close the connection pool and stop the server."""
         super().close()
+        self.server.close()

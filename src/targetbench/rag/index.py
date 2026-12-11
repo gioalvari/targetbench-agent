@@ -42,7 +42,8 @@ from targetbench.rag.cards import (
 )
 from targetbench.rag.embed import (
     Embedder,
-    OllamaEmbedder,
+    EmbedderConfig,
+    LlamaServerEmbedder,
     embed_documents,
     embed_query,
 )
@@ -179,6 +180,41 @@ def _embed_corpus(
     return float(state["embed_s"]), int(matrix.shape[1]), reused
 
 
+def _embedder_config(embedder: Embedder) -> dict[str, Any] | None:
+    """Settings that rebuild the query embedder of an index, if known."""
+    config = getattr(embedder, "config", None)
+    return (
+        config.model_dump(mode="json") if isinstance(config, EmbedderConfig) else None
+    )
+
+
+def default_embedder(built: dict[str, Any]) -> Embedder:
+    """Query embedder of an index, rebuilt from its ``index.json`` record.
+
+    Parameters
+    ----------
+    built : dict
+        ``embedder`` block of ``index.json``.
+
+    Returns
+    -------
+    Embedder
+        A started :class:`LlamaServerEmbedder` with the recorded settings.
+
+    Raises
+    ------
+    ValueError
+        The index records no llama-server embedder settings (e.g. an index
+        built with Ollama before amendment A4).
+    """
+    if not built.get("config"):
+        raise ValueError(
+            f"index embedder {built.get('model')!r} ({built.get('provider')}) "
+            "cannot be started from index.json; rebuild the index"
+        )
+    return LlamaServerEmbedder(EmbedderConfig.model_validate(built["config"]))
+
+
 def build_index(
     directory: Path,
     embedder: Embedder,
@@ -222,8 +258,8 @@ def build_index(
     info = embedder.info()
     if not info.get("digest"):
         raise ValueError(
-            f"embedding model {embedder.model!r} is not available; install it with "
-            f"`ollama pull {embedder.model}`"
+            f"embedding model {embedder.model!r} is not available; download its "
+            "GGUF file (see README, Quickstart)"
         )
     start = time.perf_counter()
     bm25 = BM25.build(texts)
@@ -271,7 +307,7 @@ def build_index(
         "rule": cards_meta.get("rule"),
         "bm25": bm25.stats(),
         "embedder": {
-            "provider": "ollama" if isinstance(embedder, OllamaEmbedder) else "custom",
+            "provider": getattr(embedder, "provider", "custom"),
             "model": embedder.model,
             "digest": info["digest"],
             "details": info.get("details"),
@@ -280,6 +316,7 @@ def build_index(
             "doc_prefix": embedder.doc_prefix,
             "dtype": "float16",
             "batch_size": batch_size,
+            "config": _embedder_config(embedder),
         },
         "fusion": {
             "method": "rrf",
@@ -306,8 +343,8 @@ class HybridRetriever:
     directory : Path
         Index directory (see the module docstring).
     embedder : Embedder or None
-        Query embedder; default an :class:`OllamaEmbedder` of the model the
-        index was built with (closed by :meth:`close`).
+        Query embedder; default the llama-server embedder the index was
+        built with (:func:`default_embedder`, closed by :meth:`close`).
     top_k : int, default 10
         Cards returned.
     candidates : int, default 100
@@ -353,7 +390,7 @@ class HybridRetriever:
         self.embeddings = np.load(directory / EMBEDDINGS_NAME, mmap_mode="r")
         built = self.meta["embedder"]
         self._own_embedder = embedder is None
-        self.embedder: Embedder = embedder or OllamaEmbedder(built["model"])
+        self.embedder: Embedder = embedder or default_embedder(built)
         live = self.embedder.info().get("digest")
         if live != built["digest"]:
             if self._own_embedder:

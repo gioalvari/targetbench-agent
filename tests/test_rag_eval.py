@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -157,11 +158,11 @@ def test_cli_run_rag(
     monkeypatch.setattr(ev, "make_client", lambda config: client)
     created: list[HashEmbedder] = []
 
-    def factory(model: str) -> HashEmbedder:
-        created.append(HashEmbedder(model))
+    def factory(built: dict[str, Any]) -> HashEmbedder:
+        created.append(HashEmbedder(built["model"]))
         return created[-1]
 
-    monkeypatch.setattr(ri, "OllamaEmbedder", factory)
+    monkeypatch.setattr(ri, "default_embedder", factory)
     runs = tmp_path / "runs"
     args = ["run", "--model", "qwen3.5-9b", "--condition", "rag", "--limit", "3"]
     result = runner.invoke(

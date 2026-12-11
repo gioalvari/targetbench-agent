@@ -29,7 +29,13 @@ from targetbench.verify import VERIFIERS
 
 ROOT = Path(__file__).resolve().parents[1]
 REAL_STORE = ROOT / "data" / "targetbench.duckdb"
-CONFIG = ModelConfig(id="fake", provider="ollama", model="fake:1b", logprobs=True)
+CONFIG = ModelConfig(
+    id="fake",
+    provider="llama_server",
+    model="fake:1b",
+    base_url="http://127.0.0.1:1",
+    logprobs=True,
+)
 
 Script = Callable[[int, list[Message], Sequence[ToolSchema] | None], ChatResult]
 
@@ -48,7 +54,7 @@ def _turn(
         cost_usd=0.0,
         latency_s=0.5,
         model="fake:1b",
-        provider="ollama",
+        provider="llama_server",
         logprobs=[TokenLogprob(token=ch, logprob=-0.01) for ch in text]
         if logprobs
         else None,
@@ -59,7 +65,7 @@ def _turn(
 class ScriptedClient:
     """Plays a script: turn index and conversation -> assistant turn."""
 
-    provider = "ollama"
+    provider = "llama_server"
     model = "fake:1b"
 
     def __init__(self, script: Script) -> None:
