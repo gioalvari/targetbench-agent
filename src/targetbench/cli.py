@@ -423,3 +423,23 @@ def analyze(
     out.write_text(text)
     typer.echo(text)
     typer.echo(f"-> {out}")
+
+
+@app.command("freeze-protocol")
+def freeze_protocol(
+    out_dir: Path = typer.Option(
+        Path("deposit/targetbench-protocol-v1"), "--out-dir", file_okay=False
+    ),
+    rag_dir: Path | None = RAG_DIR_OPTION,
+) -> None:
+    """Write the protocol deposit (hashes, configs, Zenodo metadata)."""
+    from targetbench.deposit import write_deposit
+
+    try:
+        files = write_deposit(Path.cwd(), out_dir, rag_dir or default_rag_dir())
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    for path in files:
+        typer.echo(str(path))
+    typer.echo(f"-> {out_dir}")

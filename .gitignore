@@ -14,3 +14,4 @@ htmlcov/
 /runs/
 results/*
 !results/.gitkeep
+/deposit/
