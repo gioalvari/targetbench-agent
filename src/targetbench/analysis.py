@@ -8,14 +8,17 @@ written by :mod:`targetbench.eval`:
 - Brier score and expected calibration error (10 equal-width bins) on the
   verbalised confidence, a missing confidence counting as 0.5 (count
   reported), and the same on the answer-token probability where logprobs
-  exist (exploratory);
+  exist (a diagnostic only);
 - parse failures, errors, tokens, cost (USD), cost per correct answer, and
   for local models tokens and seconds per correct answer; for a local model
   with a ``nominal_price`` (PROTOCOL.md A5), the nominal cost of its tokens
   at that price, reported apart from the actual cost;
 - paired McNemar tests between runs on the same questions (exact binomial
   below 25 discordant pairs, else chi-square with continuity correction),
-  Holm adjustment and a stratified paired bootstrap;
+  Holm adjustment over the report's own table (descriptive) and a
+  stratified paired bootstrap; the pre-registered hypothesis tests (H1
+  family, H2-H4, sensitivities, baselines) are in
+  :mod:`targetbench.hypotheses` (``tbench analyze``, PROTOCOL.md A6);
 - agent diagnostics: tool calls per question, budget exhaustion, tool error
   rate, exact duplicate calls, truncated results and coverage of the
   question's declared tool path;
@@ -242,7 +245,8 @@ class BootstrapResult(BaseModel):
     low, high : float
         Percentile 95% interval.
     p_one_sided : float
-        Share of resamples with a difference <= 0 (H1: ``b > a``).
+        Null-shifted one-sided p-value for ``b > a``: ``(1 + #{t* - t >=
+        t}) / (B + 1)`` (PROTOCOL.md A6).
     """
 
     diff: float
@@ -282,17 +286,21 @@ def paired_bootstrap(
         groups[strata[i] if strata is not None else ""].append(d)
     rng = random.Random(seed)
     n = len(diffs)
+    observed = sum(diffs) / n
     samples = []
     for _ in range(n_boot):
         total = 0.0
         for group in groups.values():
             total += sum(rng.choices(group, k=len(group)))
         samples.append(total / n)
+    # Null-shifted p-value (A6): t* - t approximates the null distribution
+    # of t; the share of resamples <= 0 (percentile) is not a valid p-value.
+    shifted = sum(s - observed >= observed for s in samples)
     return BootstrapResult(
-        diff=sum(diffs) / n,
+        diff=observed,
         low=quantile(samples, 0.025),
         high=quantile(samples, 0.975),
-        p_one_sided=sum(s <= 0 for s in samples) / n_boot,
+        p_one_sided=(1 + shifted) / (n_boot + 1),
     )
 
 
@@ -537,11 +545,14 @@ class RunSummary(BaseModel):
     brier, ece : float
         Calibration of the verbalised confidence (missing -> 0.5).
     confidence_missing : int
-        Records whose confidence was missing or unparseable.
+        Records whose confidence was missing or unparseable (0.5 imputed).
+    confidence_missing_parsed : int
+        Of these, records whose answer was parsed (the others are unparsed
+        replies or API errors, which are wrong).
     logprob_n : int
         Records with an answer-token probability.
     logprob_brier, logprob_ece : float
-        Calibration of the answer-token probability (exploratory).
+        Calibration of the answer-token probability (diagnostic only).
     parse_failures, strict_json, errors : int
         Replies without a JSON answer, replies that were strict JSON, and
         API / transport failures.
@@ -601,6 +612,7 @@ class RunSummary(BaseModel):
     nominal_label: str = ""
     nominal_cost_usd: float | None = None
     nominal_cost_per_correct: float | None = None
+    confidence_missing_parsed: int = 0
 
 
 def _per_correct(total: float, correct: int) -> float:
@@ -685,6 +697,9 @@ def summarize(run: Run) -> RunSummary:
         brier=brier(confidence, correct),
         ece=ece(confidence, correct),
         confidence_missing=sum(r.confidence is None for r in records),
+        confidence_missing_parsed=sum(
+            r.parse_ok and r.confidence is None for r in records
+        ),
         logprob_n=len(with_lp),
         logprob_brier=brier(lp_conf, lp_correct),
         logprob_ece=ece(lp_conf, lp_correct),
@@ -968,7 +983,8 @@ def format_report(runs: Sequence[Run]) -> str:
     lines = ["# targetbench run report", ""]
     lines += _table(
         ["run", "model", "condition", "split", "accuracy [95% CI]", "Brier", "ECE"]
-        + ["conf. missing", "parse failures", "strict JSON", "errors"],
+        + ["conf. missing (parsed answers)", "parse failures", "strict JSON"]
+        + ["errors"],
         [
             [
                 s.run_id,
@@ -978,7 +994,7 @@ def format_report(runs: Sequence[Run]) -> str:
                 _acc(s.overall),
                 _num(s.brier),
                 _num(s.ece),
-                str(s.confidence_missing),
+                f"{s.confidence_missing} ({s.confidence_missing_parsed})",
                 f"{s.parse_failures} ({_pct(s.parse_failures / s.overall.n)})"
                 if s.overall.n
                 else "0",
@@ -1044,7 +1060,11 @@ def format_report(runs: Sequence[Run]) -> str:
         lines += _agent_section(summaries)
     lines += _conditions_section(runs, summaries)
     if any(s.logprob_n for s in summaries):
-        lines += ["", "## Calibration on answer-token probability (exploratory)", ""]
+        lines += [
+            "",
+            "## Calibration on answer-token probability (diagnostic only)",
+            "",
+        ]
         lines += _table(
             ["run", "n with logprobs", "Brier", "ECE"],
             [
@@ -1059,10 +1079,18 @@ def format_report(runs: Sequence[Run]) -> str:
             for j in range(i + 1, len(runs))
         ]
         adjusted = holm([c.p_value for c in pairs])
-        lines += ["", "## Paired comparisons (McNemar)", ""]
+        lines += [
+            "",
+            "## Paired comparisons (McNemar)",
+            "",
+            "Two-sided, every pair of the runs above, Holm over this table: "
+            "descriptive. The pre-registered H1 family (one-sided, Holm over "
+            "exactly its tests) is in `tbench analyze`.",
+            "",
+        ]
         lines += _table(
             ["a", "b", "pairs", "acc a", "acc b", "only a", "only b", "p", "method"]
-            + ["p Holm (this table)"],
+            + ["p Holm (this table, descriptive)"],
             [
                 [
                     c.a,

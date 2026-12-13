@@ -119,6 +119,7 @@ def test_summarize(tmp_path: Path) -> None:
     assert list(s.by_template) == ["datatype_score", "compare_overall"]
     assert list(s.by_tercile) == ["low", "mid", "high"]
     assert s.confidence_missing == 2 and s.parse_failures == 1 and s.errors == 1
+    assert s.confidence_missing_parsed == 0
     assert s.strict_json == 9
     conf = [0.8] * 8 + [0.5, 0.5]
     correct = [i < 6 for i in range(10)]
