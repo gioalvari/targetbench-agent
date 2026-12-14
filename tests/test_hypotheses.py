@@ -16,6 +16,9 @@ from targetbench.benchmark import write_benchmark
 from targetbench.eval import RECORDS_NAME, RUN_NAME, QuestionRecord
 from targetbench.llm import NominalPrice
 from targetbench.questions import Question
+from targetbench.rag.cards import CARDS_NAME, write_cards
+from targetbench.rag.diagnostics import load_cards
+from targetbench.rag.index import HybridRetriever, RetrievedCard
 from targetbench.trace import AgentTurn
 
 runner = CliRunner()
@@ -396,7 +399,7 @@ def test_format_analysis(tmp_path: Path) -> None:
         "### S1:",
         "### S2:",
         "### S3:",
-        "## RAG accuracy conditional on evidence",
+        "## RAG evidence recall@10 and accuracy given it",
         "## Trivial baselines",
         "in-sample",
         "## Calibration and discrimination",
@@ -462,3 +465,168 @@ def test_cli_analyze(tmp_path: Path) -> None:
     args = ["analyze", str(paths[1]), str(dup), "--benchmark-dir", str(bench)]
     result = runner.invoke(cli.app, [*args, "--out-dir", str(out)])
     assert result.exit_code == 2 and "analyse one of them" in result.output
+
+
+# ---------------------------------------------------------------- evidence
+
+
+def _evidence_question(i: int, template: str, answer: str) -> Question:
+    params = {"target_id": f"T{i}"}
+    if template == "perturb_effect_sign":
+        params["readout_id"] = f"R{i}"
+    return Question(
+        id=f"{template}-{i}",
+        template=template,
+        params=params,
+        prompt=f"question {i}",
+        answer=answer,
+        answer_type="category",
+        release="26.12",
+    )
+
+
+EVIDENCE_QUESTIONS = [
+    _evidence_question(1, "depmap_top_tissue", "liver"),
+    _evidence_question(2, "depmap_top_tissue", "testis"),
+    _evidence_question(3, "perturb_effect_sign", "increase"),
+    _evidence_question(4, "perturb_effect_sign", "decrease"),
+]
+
+
+def _corpus_card(card_id: str, ids: list[str], text: str) -> dict[str, Any]:
+    kind = card_id.split(":")[0]
+    return {
+        "card_id": card_id,
+        "kind": kind,
+        "entity_ids": ids,
+        "text": text,
+        "release": "26.12",
+    }
+
+
+EVIDENCE_CARDS = [
+    _corpus_card("target:T1", ["T1"], "liver"),
+    # Wrong tissue: the card of T2 does not hold the answer.
+    _corpus_card("target:T2", ["T2"], "liver"),
+    _corpus_card("perturbation:T3", ["T3", "R3"], "up"),
+    _corpus_card("disease:D", ["D"], "x"),
+]
+# Retrieved card ids per question (None: retrieval failed) and correctness.
+EVIDENCE_RECORDS = {
+    "depmap_top_tissue-1": (["disease:D", "target:T1"], True),
+    "depmap_top_tissue-2": (["target:T2", "disease:D"], False),
+    "perturb_effect_sign-3": (["perturbation:T3"], True),
+    "perturb_effect_sign-4": (None, False),
+}
+
+
+def _evidence_run(root: Path, sha: str) -> Path:
+    run_dir = root / "test__rag__m"
+    run_dir.mkdir(parents=True)
+    meta = {
+        "run_id": run_dir.name,
+        "model": {"id": "m"},
+        "condition": "rag",
+        "split": "test",
+        "condition_settings": {"retrieval": {"cards_sha256": sha}},
+    }
+    (run_dir / RUN_NAME).write_text(json.dumps(meta))
+    records = []
+    for q in EVIDENCE_QUESTIONS:
+        ids, correct = EVIDENCE_RECORDS[q.id]
+        retrieved = None
+        if ids is not None:
+            retrieved = [
+                RetrievedCard(card_id=c, kind=c.split(":")[0], rank=r, score=0.1)
+                for r, c in enumerate(ids, 1)
+            ]
+        records.append(
+            QuestionRecord(
+                question_id=q.id,
+                template=q.template,
+                answer_type=q.answer_type,
+                condition="rag",
+                model_id="m",
+                parse_ok=True,
+                confidence=0.8,
+                correct=correct,
+                score=float(correct),
+                retrieved=retrieved,
+            )
+        )
+    (run_dir / RECORDS_NAME).write_text(
+        "".join(r.model_dump_json() + "\n" for r in records)
+    )
+    return run_dir
+
+
+def _no_retrieval(*args: Any, **kwargs: Any) -> None:
+    raise AssertionError("retrieval must not run in tbench analyze")
+
+
+def test_fill_evidence_from_recorded_cards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(HybridRetriever, "__init__", _no_retrieval)
+    monkeypatch.setattr(HybridRetriever, "search", _no_retrieval)
+    path = tmp_path / "rag" / CARDS_NAME
+    sha = write_cards(EVIDENCE_CARDS, path)["cards_sha256"]
+    run = an.load_run(_evidence_run(tmp_path / "runs", sha))
+    assert all(r.evidence_hit is None for r in run.records)
+    ids = hy.evidence_card_ids([run])
+    assert ids == {"disease:D", "target:T1", "target:T2", "perturbation:T3"}
+    cards = load_cards(path, ids, sha)
+    by_id = {q.id: q for q in EVIDENCE_QUESTIONS}
+    filled = hy.fill_evidence(run, by_id, cards)
+    hits = {r.question_id: (r.evidence_recall, r.evidence_hit) for r in filled.records}
+    assert hits == {
+        "depmap_top_tissue-1": (1.0, True),
+        "depmap_top_tissue-2": (0.0, False),
+        "perturb_effect_sign-3": (1.0, True),
+        "perturb_effect_sign-4": (None, None),
+    }
+    assert hy.evidence_card_ids([filled]) == set()
+    # Records that already hold their recall (dev) are kept as they are.
+    assert hy.fill_evidence(filled, by_id, {}) == filled
+    with pytest.raises(ValueError, match="not in the corpus"):
+        hy.fill_evidence(run, by_id, {})
+    with pytest.raises(ValueError, match="unknown question"):
+        hy.fill_evidence(run, {}, cards)
+    with pytest.raises(ValueError, match="corpus digest"):
+        load_cards(path, ids, "0" * 64)
+    with pytest.raises(ValueError, match="cards not in"):
+        load_cards(path, {"target:T9"})
+    with pytest.raises(ValueError, match="pass the cards"):
+        hy.format_analysis([run], EVIDENCE_QUESTIONS, EVIDENCE_QUESTIONS, n_boot=100)
+    text = hy.format_analysis(
+        [run], EVIDENCE_QUESTIONS, EVIDENCE_QUESTIONS, n_boot=100, cards=cards
+    )
+    assert "## RAG evidence recall@10 and accuracy given it (descriptive)" in text
+    assert "| m | depmap_top_tissue | 1/2 50% (mean 50%) | 1/1 100%" in text
+    assert "| m | all | 2/3 67% (mean 67%) | 2/2 100%" in text
+
+
+def test_cli_analyze_fills_evidence_on_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(HybridRetriever, "__init__", _no_retrieval)
+    bench = tmp_path / "bench"
+    bench.mkdir()
+    split = {"dev": EVIDENCE_QUESTIONS, "test": EVIDENCE_QUESTIONS}
+    write_benchmark(split, bench, {"seed": 0})
+    rag = tmp_path / "rag"
+    sha = write_cards(EVIDENCE_CARDS, rag / CARDS_NAME)["cards_sha256"]
+    run_dir = _evidence_run(tmp_path / "runs", sha)
+    out = tmp_path / "results"
+    args = ["analyze", str(run_dir), "--out-dir", str(out), "--confirm-frozen"]
+    args += ["--benchmark-dir", str(bench), "--n-boot", "100"]
+    result = runner.invoke(cli.app, [*args, "--rag-dir", str(rag)])
+    assert result.exit_code == 0, result.output
+    text = (out / "analysis__test__rag__m.md").read_text()
+    assert "| m | perturb_effect_sign | 1/1 100% (mean 100%) | 1/1 100%" in text
+    result = runner.invoke(cli.app, [*args, "--rag-dir", str(tmp_path / "none")])
+    assert result.exit_code == 2 and "not found" in result.output
+    other = tmp_path / "other"
+    write_cards(EVIDENCE_CARDS[:3], other / CARDS_NAME)
+    result = runner.invoke(cli.app, [*args, "--rag-dir", str(other)])
+    assert result.exit_code == 2 and "corpus digest" in result.output

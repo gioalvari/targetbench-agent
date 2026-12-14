@@ -387,13 +387,20 @@ def analyze(
         Path("benchmark/v1"), "--benchmark-dir", exists=True, file_okay=False
     ),
     n_boot: int = typer.Option(10_000, "--n-boot", min=100),
+    rag_dir: Path | None = RAG_DIR_OPTION,
 ) -> None:
-    """Run the pre-registered hypothesis tests (PROTOCOL.md A6) on runs."""
+    """Run the pre-registered hypothesis tests (PROTOCOL.md A6) on runs.
+
+    RAG evidence recall missing from the records (test runs) is computed
+    from the recorded card ids and ``<rag-dir>/cards.parquet``.
+    """
     import hashlib
 
     from targetbench.analysis import load_run, report_name
     from targetbench.benchmark import FrozenSplitError, load_split
-    from targetbench.hypotheses import format_analysis
+    from targetbench.hypotheses import evidence_card_ids, format_analysis
+    from targetbench.rag.cards import CARDS_NAME
+    from targetbench.rag.diagnostics import load_cards
 
     loaded = [load_run(path) for path in runs]
     splits = {str(r.meta.get("split", "")) for r in loaded}
@@ -410,8 +417,23 @@ def analyze(
                 split, confirm_frozen=confirm_frozen, directory=benchmark_dir
             )
         )
-        text = format_analysis(loaded, questions, dev, n_boot=n_boot)
-    except (FrozenSplitError, ValueError) as exc:
+        card_ids = evidence_card_ids(loaded)
+        cards = None
+        if card_ids:
+            digests = {
+                r.meta.get("condition_settings", {})
+                .get("retrieval", {})
+                .get("cards_sha256")
+                for r in loaded
+                if r.meta.get("condition") == "rag"
+            }
+            if len(digests) != 1:
+                raise ValueError(f"RAG runs with several corpus digests: {digests}")
+            cards = load_cards(
+                (rag_dir or default_rag_dir()) / CARDS_NAME, card_ids, digests.pop()
+            )
+        text = format_analysis(loaded, questions, dev, n_boot=n_boot, cards=cards)
+    except (FrozenSplitError, ValueError, FileNotFoundError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     name = f"analysis__{report_name(loaded)}"

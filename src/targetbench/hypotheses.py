@@ -18,6 +18,8 @@ PROTOCOL.md amendment A6 over the runs of one split:
   fitted on dev, uniform) and chance-corrected accuracy;
 - calibration beyond ECE / Brier: AUROC of confidence for correctness, area
   under the risk-coverage curve, Brier decomposition and histograms;
+- RAG evidence recall@10 and RAG accuracy given it (descriptive only; on
+  test filled here from the recorded card ids, see :func:`fill_evidence`);
 - determinism: flip rate between a run and its ``__repeatN`` copy.
 
 Baselines that need reference answers are evaluated here, after the runs;
@@ -38,8 +40,10 @@ from pydantic import BaseModel
 from targetbench.analysis import (
     MISSING_CONFIDENCE,
     Accuracy,
+    EvidenceRecall,
     Run,
     _acc,
+    _evidence,
     _num,
     _pct,
     _table,
@@ -49,6 +53,7 @@ from targetbench.analysis import (
 from targetbench.eval import QuestionRecord
 from targetbench.llm import NominalPrice
 from targetbench.questions import SIGN_ALIASES, TEMPLATES, Question
+from targetbench.rag.diagnostics import CardInfo, retrieved_evidence
 from targetbench.scoring import score_answer
 
 N_BOOT = 10_000
@@ -1681,6 +1686,86 @@ def _calibration_section(runs: Sequence[Run]) -> list[str]:
     return lines
 
 
+def _needs_evidence(record: QuestionRecord) -> bool:
+    return (
+        record.condition == "rag"
+        and record.retrieved is not None
+        and record.evidence_hit is None
+    )
+
+
+def evidence_card_ids(runs: Sequence[Run]) -> set[str]:
+    """Card ids of RAG records whose evidence recall is still missing.
+
+    Parameters
+    ----------
+    runs : Sequence[Run]
+        Runs to analyse.
+
+    Returns
+    -------
+    set[str]
+        Ids of the cards those records retrieved (empty when every RAG
+        record already has its recall, as on dev).
+    """
+    return {
+        card.card_id
+        for run in runs
+        for record in run.records
+        if _needs_evidence(record)
+        for card in record.retrieved or ()
+    }
+
+
+def fill_evidence(
+    run: Run, questions: Mapping[str, Question], cards: Mapping[str, CardInfo]
+) -> Run:
+    """Fill the evidence recall of RAG records that lack it (PROTOCOL.md A6).
+
+    Test runs do not compute it while they run; it is computed here, after
+    the runs, from each record's retrieved card ids and the question's gold
+    evidence only, without re-running retrieval. Records that already hold
+    it (dev) and records without retrieved cards are left as they are.
+
+    Parameters
+    ----------
+    run : Run
+        Run to complete.
+    questions : Mapping[str, Question]
+        Questions by id.
+    cards : Mapping[str, tuple[str, Sequence[str], str]]
+        Card lookup (:func:`targetbench.rag.diagnostics.load_cards`).
+
+    Returns
+    -------
+    Run
+        Copy of the run with ``evidence_recall`` / ``evidence_hit`` set.
+
+    Raises
+    ------
+    ValueError
+        A record's question or one of its cards is unknown.
+    """
+    records = []
+    for record in run.records:
+        if not _needs_evidence(record):
+            records.append(record)
+            continue
+        question = questions.get(record.question_id)
+        if question is None:
+            raise ValueError(f"{run.run_id}: unknown question {record.question_id}")
+        ids = [card.card_id for card in record.retrieved or ()]
+        try:
+            found = retrieved_evidence(question, ids, cards)
+        except KeyError as exc:
+            raise ValueError(f"{run.run_id}: card {exc} not in the corpus") from exc
+        update: dict[str, Any] = {}
+        if found is not None:
+            update = {"evidence_recall": round(found[0], 4), "evidence_hit": found[1]}
+        records.append(record.model_copy(update=update))
+    return run.model_copy(update={"records": records})
+
+
 def _evidence_section(models: Mapping[str, Mapping[str, Run]]) -> list[str]:
     rows = []
     for model, conditions in models.items():
@@ -1690,21 +1775,42 @@ def _evidence_section(models: Mapping[str, Mapping[str, Run]]) -> list[str]:
         found = [r for r in rag.records if r.evidence_hit is not None]
         if not found:
             continue
-        rows.append(
-            [
-                model,
-                _acc(Accuracy.of([r for r in found if r.evidence_hit])),
-                _acc(Accuracy.of([r for r in found if not r.evidence_hit])),
-            ]
-        )
+        templates = [t for t in TEMPLATES if any(r.template == t for r in found)]
+        for template in [*templates, "all"]:
+            group = [r for r in found if template in ("all", r.template)]
+            rows.append(
+                [
+                    model,
+                    template,
+                    _evidence(EvidenceRecall.of(group)),
+                    _acc(Accuracy.of([r for r in group if r.evidence_hit])),
+                    _acc(Accuracy.of([r for r in group if not r.evidence_hit])),
+                ]
+            )
     if not rows:
         return []
     lines = [
         "",
-        "## RAG accuracy conditional on evidence recall@10 (dev diagnostics)",
+        "## RAG evidence recall@10 and accuracy given it (descriptive)",
+        "",
+        "Evidence recall@10: questions whose 10 retrieved cards hold all the "
+        "evidence the answer needs, and the mean share of it retrieved. "
+        "Descriptive only (PROTOCOL.md A6): no tests, not in any family, no "
+        "question excluded. On test it is computed after the runs from each "
+        "record's retrieved card ids and the question's gold evidence, "
+        "without re-running retrieval. Intervals are Wilson 95%, descriptive.",
         "",
     ]
-    return lines + _table(["model", "all evidence retrieved", "evidence missing"], rows)
+    return lines + _table(
+        [
+            "model",
+            "template",
+            "evidence recall@10",
+            "RAG accuracy, all evidence retrieved",
+            "RAG accuracy, evidence missing",
+        ],
+        rows,
+    )
 
 
 def _cost_section(models: Mapping[str, Mapping[str, Run]], n_boot: int) -> list[str]:
@@ -1790,6 +1896,7 @@ def format_analysis(
     questions: Sequence[Question],
     dev: Sequence[Question],
     n_boot: int = N_BOOT,
+    cards: Mapping[str, CardInfo] | None = None,
 ) -> str:
     """Markdown report of the pre-registered analysis (PROTOCOL.md A6).
 
@@ -1804,6 +1911,9 @@ def format_analysis(
         Dev questions (majority baselines are fitted on dev only).
     n_boot : int, default 10000
         Bootstrap resamples.
+    cards : Mapping[str, tuple[str, Sequence[str], str]] or None
+        Corpus cards retrieved by RAG records that lack their evidence recall
+        (test runs; :func:`evidence_card_ids`), used by :func:`fill_evidence`.
 
     Returns
     -------
@@ -1813,15 +1923,20 @@ def format_analysis(
     Raises
     ------
     ValueError
-        Runs of more than one split, or two runs of one model and condition.
+        Runs of more than one split, two runs of one model and condition, or
+        RAG records without evidence recall and no ``cards``.
     """
     splits = {str(r.meta.get("split", "")) for r in runs}
     if len(splits) != 1:
         raise ValueError(f"runs of several splits: {sorted(splits)}")
     split = splits.pop()
+    by_id = {q.id: q for q in questions}
+    if evidence_card_ids(runs):
+        if cards is None:
+            raise ValueError("RAG records without evidence recall: pass the cards")
+        runs = [fill_evidence(run, by_id, cards) for run in runs]
     models, repeats = group_runs(runs)
     main = [run for conditions in models.values() for run in conditions.values()]
-    by_id = {q.id: q for q in questions}
     lines = [f"# targetbench pre-registered analysis ({split})", ""]
     if split == "dev":
         lines += [

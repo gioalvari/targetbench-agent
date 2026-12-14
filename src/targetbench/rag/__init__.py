@@ -7,5 +7,6 @@
 - :mod:`targetbench.rag.index`: index build (BM25 + dense, resumable) and
   hybrid retrieval with reciprocal rank fusion (``tbench build-index``).
 - :mod:`targetbench.rag.diagnostics`: whether the retrieved cards hold the
-  evidence a question needs (dev diagnostics only).
+  evidence a question needs (descriptive diagnostics; on test computed after
+  the runs by ``tbench analyze``).
 """
