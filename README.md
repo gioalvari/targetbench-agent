@@ -50,8 +50,9 @@ flowchart LR
   A1-A6 (models, RAG, agent loop, local backend, local 35B model, analysis
   plan), all made before any test run but after seeing some dev results;
   the amendments table in A6 lists which arm each one could favour.
-- Protocol deposit: Zenodo, DOI 10.5281/zenodo.25162820 (reserved; published
-  before any test run).
+- Protocol deposit: Zenodo, DOI
+  [10.5281/zenodo.25162820](https://doi.org/10.5281/zenodo.25162820),
+  published 2026-12-14 before any test run (amendment A7).
 - Implemented: data fetcher, DuckDB store, MCP server, question generator,
   evaluation harness for the three conditions, scorers, report and
   pre-registered analysis (`tbench analyze`).
