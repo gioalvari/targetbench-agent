@@ -7,6 +7,11 @@ authors:
   - family-names: Alvari
     given-names: Giordano
 license: MIT
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25162820
+    description: "Pre-registered evaluation protocol deposit (Zenodo)"
+repository-code: "https://github.com/gioalvari/targetbench-agent"
 references:
   - type: data
     title: "Open Targets Platform release 26.12"
