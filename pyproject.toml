@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "matplotlib>=3.8,<4",
   "mypy>=1.10,<2",
   "pandas-stubs>=2.2,<3",
   "pytest>=8.2,<9",
