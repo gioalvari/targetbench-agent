@@ -135,8 +135,9 @@ REGISTRY: tuple[Hypothesis, ...] = (
         "and lower Brier score on verbalised confidence (missing = 0.5).",
         test="metric(baseline) - metric(agent), same bootstrap; AUROC, AURC "
         "and the Brier decomposition are descriptive. Not separable from "
-        "accuracy: a more accurate system has a lower Brier score at equal "
-        "calibration",
+        "accuracy: higher accuracy alone does not guarantee a lower Brier "
+        "score, even at equal reliability; a lower "
+        "Brier or ECE is not by itself better discrimination",
         direction="> 0, for ECE and Brier, vs rag and vs llm_only, per model",
         multiplicity="Holm within the secondary family (H2a + H3, 12 tests)",
     ),
@@ -579,8 +580,9 @@ class BrierDecomposition(BaseModel):
     brier, reliability, resolution, uncertainty : float
         ``brier ~= reliability - resolution + uncertainty``.
     residual : float
-        ``brier - (reliability - resolution + uncertainty)`` (within-bin
-        variance of the confidences).
+        ``brier - (reliability - resolution + uncertainty)``. It equals the
+        bin-weighted mean of ``Var(p | bin) - 2 Cov(p, y | bin)``, so it is
+        not simply a within-bin variance and can be negative.
     """
 
     brier: float
@@ -1364,7 +1366,8 @@ def cluster_tests(
     Returns
     -------
     list[BootstrapHypothesis]
-        One test per H1 comparison (unadjusted).
+        One test per H1 comparison, Holm-adjusted over all of them as one
+        family (PROTOCOL: each sensitivity is Holm-adjusted within itself).
     """
     tests: list[BootstrapHypothesis] = []
     for model, conditions in models.items():
@@ -1382,6 +1385,10 @@ def cluster_tests(
                     result=cluster_mean_test(d, p.clusters, n_boot),
                 )
             )
+    raw = [t.result.p_one_sided for t in tests]
+    adjusted = holm([1.0 if v is None or math.isnan(v) else v for v in raw])
+    for test, value in zip(tests, adjusted, strict=True):
+        test.p_holm = value
     return tests
 
 
@@ -1492,7 +1499,11 @@ def cost_per_correct(run: Run, n_boot: int = N_BOOT) -> CostPerCorrect:
 
 
 def _p(value: float | None) -> str:
-    return "-" if value is None or math.isnan(value) else f"{value:.4f}"
+    if value is None or math.isnan(value):
+        return "-"
+    if 0 < value < 1e-4:
+        return f"{value:.1e}"
+    return f"{value:.4f}"
 
 
 def _ci(result: BootstrapTest, fmt: str = ".3f") -> str:
@@ -1642,8 +1653,12 @@ def _calibration_section(runs: Sequence[Run]) -> list[str]:
         "## Calibration and discrimination (H3 descriptive)",
         "",
         "Verbalised confidence; a missing confidence counts as 0.5. Brier = "
-        "reliability - resolution + uncertainty (+ residual within-bin "
-        "variance). AUROC: confidence separating correct from wrong answers "
+        "reliability - resolution + uncertainty + residual; the residual "
+        "(column RESID) is the bin-weighted mean of Var(p|bin) - "
+        "2 Cov(p, y|bin), not simply a variance, and can be negative. A lower "
+        "Brier or ECE on this split is not inherently better discrimination, "
+        "and higher accuracy at fixed calibration does not necessarily imply "
+        "it. AUROC: confidence separating correct from wrong answers "
         "(undefined when all answers are correct or all wrong). AURC: mean "
         "error rate over coverages when answering in decreasing confidence; "
         "E-AURC: excess over a perfect ranking at the same accuracy. These "
@@ -1663,6 +1678,7 @@ def _calibration_section(runs: Sequence[Run]) -> list[str]:
                 _num(d.reliability),
                 _num(d.resolution),
                 _num(d.uncertainty),
+                _num(d.residual),
                 _num(c.auroc),
                 _num(c.aurc),
                 _num(c.e_aurc),
@@ -1672,7 +1688,7 @@ def _calibration_section(runs: Sequence[Run]) -> list[str]:
             ]
         )
     lines += _table(
-        ["run", "Brier", "ECE", "REL", "RES", "UNC", "AUROC", "AURC", "E-AURC"]
+        ["run", "Brier", "ECE", "REL", "RES", "UNC", "RESID", "AUROC", "AURC", "E-AURC"]
         + ["histogram", "unparsed answers", "parsed, confidence missing"],
         rows,
     )
@@ -1967,7 +1983,7 @@ def format_analysis(
             _MCNEMAR_HEADER, _mcnemar_rows(mcnemar_family(models, by_id, keep, n_boot))
         )
         lines += [""]
-    lines += [f"### S3: {dict(SENSITIVITIES)['S3']}", ""]
+    lines += [f"### S3: {dict(SENSITIVITIES)['S3']} (Holm within the sensitivity)", ""]
     lines += _table(
         _BOOTSTRAP_HEADER, _bootstrap_rows(cluster_tests(models, by_id, n_boot))
     )
