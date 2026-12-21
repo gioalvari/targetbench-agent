@@ -35,9 +35,12 @@ from targetbench.data.snapshot import (
     SnapshotConfig,
     _with_retries,
     dataset_dir,
+    known_sha256,
     list_dataset,
     manifest_entry,
+    record_file,
     remote_size,
+    sha256_file,
 )
 from targetbench.logging import get_logger
 
@@ -228,10 +231,14 @@ def fetch_credible_set_stats(
     config: SnapshotConfig,
     raw_root: Path,
     manifest: Manifest,
+    pinned: dict[str, str] | None = None,
 ) -> Path:
     """Build ``credible_set_stats`` from remote ``credible_set_variant`` parts.
 
-    Skipped when the output exists and is already in the manifest.
+    Skipped when the output exists with the digest recorded in the pin or the
+    manifest. A cached file with another digest is derived again; a new
+    derivation must reproduce the known digest, otherwise it is discarded and
+    :class:`OSError` is raised (the recorded digest is never replaced).
 
     Parameters
     ----------
@@ -243,17 +250,27 @@ def fetch_credible_set_stats(
         Raw data directory; ``credible_set`` must be downloaded.
     manifest : Manifest
         Manifest updated in place.
+    pinned : dict[str, str], optional
+        Relative path -> SHA-256 from the snapshot pin.
 
     Returns
     -------
     Path
         The derived parquet file.
+
+    Raises
+    ------
+    OSError
+        If a new derivation differs from the known digest.
     """
     dest = dataset_dir(raw_root, config, STATS_DATASET) / OUTPUT_NAME
     rel = dest.relative_to(raw_root).as_posix()
-    if dest.exists() and rel in manifest.files:
-        logger.info("skip %s (already derived)", rel)
-        return dest
+    known = known_sha256(manifest, pinned or {}, rel)
+    if dest.exists() and known is not None:
+        if sha256_file(dest) == known:
+            logger.info("skip %s (already derived, digest verified)", rel)
+            return dest
+        logger.warning("%s: SHA-256 differs from the known digest, deriving", rel)
     ids = gwas_credible_set_ids(raw_root, config)
     files = list_dataset(client, config, UPSTREAM_DATASET)
     logger.info(
@@ -281,6 +298,12 @@ def fetch_credible_set_stats(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     pq.write_table(stats, tmp)
+    if known is not None and sha256_file(tmp) != known:
+        tmp.unlink()
+        raise OSError(
+            f"{rel}: new derivation differs from the known SHA-256 {known}; "
+            "the library versions or the upstream files may have changed"
+        )
     tmp.replace(dest)
     entry = manifest_entry(
         raw_root,
@@ -295,6 +318,6 @@ def fetch_credible_set_stats(
         "restricted to GWAS credible sets; one row per set with the smallest "
         "p-value variant."
     )
-    manifest.files[rel] = entry
+    record_file(manifest, entry, known)
     logger.info("%s: %d rows -> %s", STATS_DATASET, stats.num_rows, dest)
     return dest

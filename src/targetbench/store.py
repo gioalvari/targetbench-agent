@@ -5,7 +5,11 @@ the MCP tools and the question generator share, so both read exactly the same
 numbers. Tables:
 
 ``meta``
-    ``key``/``value`` pairs: ``source``, ``release``, ``built_at``.
+    ``key``/``value`` pairs: ``source``, ``release``, ``built_at``, the
+    per-source versions and the verified snapshot (``snapshot_fingerprint``,
+    ``snapshot_n_files``, ``snapshot_bytes``, ``snapshot_pin``). Stores built
+    before v1.0.1 lack the ``snapshot_*`` keys; :attr:`Store.snapshot` then
+    reports them as unverified instead of inventing a fingerprint.
 ``targets``
     One row per Ensembl gene: ``id``, ``symbol``, ``name``, ``biotype``,
     ``chromosome`` and tractability flags (``tractable_sm``, ``tractable_ab``,
@@ -85,6 +89,7 @@ from typing import Any
 import duckdb
 import pandas as pd
 
+from targetbench.data.integrity import snapshot_meta, verify_snapshot
 from targetbench.data.perturbseq import summarise_screen
 from targetbench.data.snapshot import SnapshotConfig, dataset_dir
 from targetbench.logging import get_logger
@@ -542,11 +547,17 @@ def source_versions(config: SnapshotConfig) -> dict[str, str]:
     }
 
 
-def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
+def build_store(
+    config: SnapshotConfig, raw_root: Path, out: Path, pin: Path | None = None
+) -> Path:
     """Build the DuckDB store from downloaded parquet files.
 
-    The database is written to a temporary file and renamed, so a failed
-    build never leaves a half-written store behind.
+    The raw snapshot is first verified against ``MANIFEST.json`` (and the pin
+    when given) with :func:`~targetbench.data.integrity.verify_snapshot`:
+    exact configured inventory and a streaming SHA-256 of every file. Any
+    missing, extra or corrupt file raises before an existing store is
+    touched. The database is then written to a temporary file and renamed,
+    so a failed build never leaves a half-written store behind.
 
     Parameters
     ----------
@@ -556,12 +567,21 @@ def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
         Raw data directory containing ``<source>/<release>/<dataset>/``.
     out : Path
         DuckDB file to create (replaced if it exists).
+    pin : Path, optional
+        Snapshot pin (``configs/snapshot-manifest.json``) to enforce.
 
     Returns
     -------
     Path
         ``out``.
+
+    Raises
+    ------
+    targetbench.data.integrity.SnapshotIntegrityError
+        The raw snapshot differs from its manifest or pin (missing files are
+        also :class:`FileNotFoundError`).
     """
+    verification = verify_snapshot(config, raw_root, pin)
     src = {name: _glob(raw_root, config, name) for name in REQUIRED_DATASETS}
     screens = _screens(config, raw_root)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -577,6 +597,7 @@ def build_store(config: SnapshotConfig, raw_root: Path, out: Path) -> Path:
                 ("release", config.release),
                 ("built_at", datetime.now(UTC).isoformat(timespec="seconds")),
                 *source_versions(config).items(),
+                *snapshot_meta(verification).items(),
             ],
         )
         for sql in _statements(src):
@@ -601,6 +622,52 @@ def _one(
     return tuple(row)
 
 
+def store_snapshot(meta: dict[str, str]) -> dict[str, str | None]:
+    """Describe the verified snapshot behind a store from its ``meta``.
+
+    Parameters
+    ----------
+    meta : dict[str, str]
+        ``meta`` table of a store.
+
+    Returns
+    -------
+    dict[str, str or None]
+        ``release``, ``fingerprint``, ``n_files``, ``pin``, ``status``; a store
+        without ``snapshot_fingerprint`` (built before v1.0.1) is reported as
+        ``unverified_legacy_store`` with ``None`` values, never a guess.
+    """
+    fingerprint = meta.get("snapshot_fingerprint")
+    return {
+        "release": meta.get("release"),
+        "fingerprint": fingerprint,
+        "n_files": meta.get("snapshot_n_files"),
+        "pin": meta.get("snapshot_pin"),
+        "status": "verified" if fingerprint else "unverified_legacy_store",
+    }
+
+
+def read_store_snapshot(path: Path) -> dict[str, str | None]:
+    """Open a store read-only just to read :func:`store_snapshot`.
+
+    Parameters
+    ----------
+    path : Path
+        DuckDB store.
+
+    Returns
+    -------
+    dict[str, str or None]
+        Snapshot description.
+    """
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
+    finally:
+        con.close()
+    return store_snapshot(meta)
+
+
 class Store:
     """Read-only handle on a built DuckDB store.
 
@@ -619,6 +686,10 @@ class Store:
         Data source name.
     meta : dict[str, str]
         Every ``meta`` key (release, build time, per-source versions).
+    snapshot : dict[str, str or None]
+        ``fingerprint``, ``n_files``, ``pin`` and ``status``
+        (``verified`` or ``unverified_legacy_store`` for stores built before
+        v1.0.1, whose fingerprint is ``None``).
     """
 
     def __init__(self, path: Path) -> None:
@@ -630,6 +701,7 @@ class Store:
         self.meta: dict[str, str] = meta
         self.release: str = meta["release"]
         self.source: str = meta["source"]
+        self.snapshot: dict[str, str | None] = store_snapshot(meta)
 
     def rows(self, sql: str, params: Any = None) -> list[tuple[Any, ...]]:
         """Run a query and return all rows.

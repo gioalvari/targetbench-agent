@@ -138,6 +138,67 @@ def test_fetch_redownloads_wrong_size(tmp_path: Path) -> None:
     assert dest.read_bytes() == PAYLOAD["part-00000.parquet"]
 
 
+ALPHA0 = "opentargets/t1/alpha/part-00000.parquet"
+
+
+def test_fetch_refetches_same_size_corruption(tmp_path: Path) -> None:
+    server = Server()
+    with httpx.Client(transport=httpx.MockTransport(server)) as client:
+        fetch_snapshot(_config(), tmp_path, client=client)
+        known = json.loads((tmp_path / "MANIFEST.json").read_text())["files"][ALPHA0]
+        dest = tmp_path / ALPHA0
+        dest.write_bytes(b"z" * 10)  # same size, different bytes
+        fetch_snapshot(_config(), tmp_path, client=client)
+    assert dest.read_bytes() == PAYLOAD["part-00000.parquet"]
+    assert server.gets.count("part-00000.parquet") == 2
+    after = json.loads((tmp_path / "MANIFEST.json").read_text())["files"][ALPHA0]
+    assert after == known  # digest and fetch time kept
+
+
+def test_fetch_never_replaces_known_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Server()
+    with httpx.Client(transport=httpx.MockTransport(server)) as client:
+        fetch_snapshot(_config(), tmp_path, client=client)
+        known = json.loads((tmp_path / "MANIFEST.json").read_text())["files"][ALPHA0]
+        (tmp_path / ALPHA0).write_bytes(b"z" * 10)
+        # The mirror now serves other bytes of the same size.
+        monkeypatch.setitem(PAYLOAD, "part-00000.parquet", b"y" * 10)
+        with pytest.raises(OSError, match="SHA-256 differs"):
+            fetch_snapshot(_config(), tmp_path, client=client)
+    after = json.loads((tmp_path / "MANIFEST.json").read_text())["files"][ALPHA0]
+    assert after["sha256"] == known["sha256"]
+    assert not (tmp_path / (ALPHA0 + ".part")).exists()
+
+
+def test_fetch_enforces_pin(tmp_path: Path) -> None:
+    from targetbench.data.integrity import (
+        PinnedFile,
+        SnapshotPin,
+        snapshot_fingerprint,
+        write_pin,
+    )
+
+    files = {ALPHA0: (10, "0" * 64)}
+    pin = SnapshotPin(
+        source="opentargets",
+        release="t1",
+        pin_kind="retrospective",
+        note="test",
+        fingerprint=snapshot_fingerprint("opentargets", "t1", files),
+        files=[PinnedFile(path=ALPHA0, dataset="alpha", bytes=10, sha256="0" * 64)],
+    )
+    write_pin(tmp_path / "pin.json", pin)
+    raw = tmp_path / "raw"
+    with (
+        httpx.Client(transport=httpx.MockTransport(Server())) as client,
+        pytest.raises(OSError, match="SHA-256 differs"),
+    ):
+        fetch_snapshot(_config(), raw, client=client, pin=tmp_path / "pin.json")
+    assert not (raw / ALPHA0).exists()
+
+
 def test_fetch_refuses_large_dataset(tmp_path: Path) -> None:
     server = Server(sizes={"part-00000.parquet": "2G"})
     with (

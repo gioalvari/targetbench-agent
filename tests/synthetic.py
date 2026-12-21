@@ -14,7 +14,16 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from targetbench.data.snapshot import FigshareFile, FigshareSource, SnapshotConfig
+from targetbench.data.snapshot import (
+    MANIFEST_NAME,
+    FigshareFile,
+    FigshareSource,
+    Manifest,
+    SnapshotConfig,
+    dataset_dir,
+    manifest_entry,
+    write_manifest,
+)
 
 RELEASE = "test"
 N_GENES = 12
@@ -637,4 +646,44 @@ def write_raw(raw: Path) -> SnapshotConfig:
         directory.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.Table.from_pylist(rows), directory / "part-00000.parquet")
     write_screens(raw / FIGSHARE.directory)
+    (raw / FIGSHARE.directory / "README.txt").write_text("synthetic screens\n")
+    write_manifest_for(raw, cfg)
     return cfg
+
+
+def write_manifest_for(raw: Path, cfg: SnapshotConfig) -> Manifest:
+    """Record every configured file under ``raw`` in ``MANIFEST.json``.
+
+    Works for custom fixtures too: each Open Targets or derived dataset
+    contributes the files in its directory, each figshare source its
+    configured files (when present on disk).
+
+    Parameters
+    ----------
+    raw : Path
+        Raw data root.
+    cfg : SnapshotConfig
+        Configuration the fixture follows.
+
+    Returns
+    -------
+    Manifest
+        The manifest written.
+    """
+    manifest = Manifest(source=cfg.source, release=cfg.release)
+    found: list[tuple[str, Path]] = []
+    for name in [*cfg.datasets, *cfg.derived]:
+        directory = dataset_dir(raw, cfg, name)
+        found += [(name, p) for p in sorted(directory.glob("*")) if p.is_file()]
+    for source in cfg.figshare:
+        found += [
+            (source.name, raw / source.directory / f.name)
+            for f in source.files
+            if (raw / source.directory / f.name).exists()
+        ]
+    for name, path in found:
+        url = f"https://example.invalid/{path.relative_to(raw).as_posix()}"
+        entry = manifest_entry(raw, path, name, url, cfg.release)
+        manifest.files[entry.path] = entry
+    write_manifest(raw / MANIFEST_NAME, manifest)
+    return manifest

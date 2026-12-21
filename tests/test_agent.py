@@ -183,6 +183,28 @@ def test_system_prompt_and_settings(transport: ag.InProcessTransport) -> None:
     assert settings["tools"] == list(TOOL_NAMES)
     assert settings["result_char_limit"] == ag.RESULT_CHAR_LIMIT
     assert len(settings["tools_sha256"]) == 64
+    snapshot = settings["snapshot"]
+    assert snapshot["status"] == "verified"
+    assert snapshot["fingerprint"] == transport.impl.store.meta["snapshot_fingerprint"]
+
+
+def test_settings_without_reported_snapshot(transport: ag.InProcessTransport) -> None:
+    class Injected:
+        name = "mock"
+        instructions = transport.instructions
+
+        def list_tools(self) -> list[Any]:
+            return transport.list_tools()
+
+        def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            return transport.call_tool(name, arguments)
+
+        def close(self) -> None:
+            pass
+
+    settings = ag.Agent(tool_transport=Injected()).settings()["agent"]
+    assert settings["transport"] == "mock"
+    assert settings["snapshot"] == {"fingerprint": None, "status": "unknown_transport"}
 
 
 # ---------------------------------------------------------------- loop
@@ -448,6 +470,8 @@ def test_mcp_stdio_parity(
         mcp = ag.McpStdioTransport(store_path, errlog=errlog)
         try:
             assert mcp.command[1:4] == ["-m", "targetbench", "serve"]
+            assert mcp.snapshot["status"] == "verified"
+            assert mcp.snapshot == tools.store.snapshot
             local = ag.InProcessTransport(tools)
             assert ag.check_parity(mcp, local, calls + ERROR_CALLS) == []
             assert (

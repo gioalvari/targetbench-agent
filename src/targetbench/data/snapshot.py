@@ -3,7 +3,8 @@
 The Open Targets FTP mirror serves each dataset as a directory of parquet
 parts behind a plain Apache index page. :func:`fetch_snapshot` lists every
 configured dataset, downloads the parts with streaming ``httpx`` requests
-(skipping files already present with the expected size) and writes
+(skipping files already present with the expected size and, when the manifest
+or a pin knows it, the expected SHA-256) and writes
 ``MANIFEST.json`` with URL, size, SHA-256, release and fetch time per file.
 The same manifest also records figshare files
 (:mod:`targetbench.data.figshare`) and datasets derived by column projection
@@ -376,9 +377,19 @@ def remote_size(client: httpx.Client, url: str) -> int | None:
 
 
 def download_file(
-    client: httpx.Client, url: str, dest: Path, expected: int | None = None
+    client: httpx.Client,
+    url: str,
+    dest: Path,
+    expected: int | None = None,
+    expected_sha256: str | None = None,
 ) -> bool:
-    """Stream ``url`` to ``dest`` unless a file of the same size exists.
+    """Stream ``url`` to ``dest`` unless a verified copy already exists.
+
+    A cached file is kept only when its size matches and, if a digest is
+    known (from the manifest or the pin), its SHA-256 matches too; a cached
+    file with a wrong digest is downloaded again. A download whose SHA-256
+    differs from the known digest is discarded and raises, so a known digest
+    is never replaced.
 
     Parameters
     ----------
@@ -390,6 +401,8 @@ def download_file(
         Destination file; written via a ``.part`` sibling and renamed.
     expected : int, optional
         Known size in bytes; when omitted it is read with a ``HEAD`` request.
+    expected_sha256 : str, optional
+        Known hex SHA-256 of the file.
 
     Returns
     -------
@@ -399,13 +412,16 @@ def download_file(
     Raises
     ------
     OSError
-        If the downloaded size differs from ``Content-Length``.
+        If the downloaded size differs from ``Content-Length`` or the SHA-256
+        differs from ``expected_sha256``.
     """
     if expected is None:
         expected = remote_size(client, url)
     if dest.exists() and expected is not None and dest.stat().st_size == expected:
-        logger.info("skip %s (already %d bytes)", dest.name, expected)
-        return False
+        if expected_sha256 is None or sha256_file(dest) == expected_sha256:
+            logger.info("skip %s (already %d bytes)", dest.name, expected)
+            return False
+        logger.warning("%s: SHA-256 differs from the known digest, refetching", dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
 
@@ -421,9 +437,69 @@ def download_file(
     if expected is not None and got != expected:
         part.unlink()
         raise OSError(f"{url}: got {got} bytes, expected {expected}")
+    if expected_sha256 is not None and sha256_file(part) != expected_sha256:
+        part.unlink()
+        raise OSError(f"{url}: SHA-256 differs from the known {expected_sha256}")
     part.replace(dest)
     logger.info("downloaded %s (%d bytes)", dest, got)
     return True
+
+
+def known_sha256(manifest: Manifest, pinned: dict[str, str], rel: str) -> str | None:
+    """Return the digest a file must have: pin first, then manifest.
+
+    Parameters
+    ----------
+    manifest : Manifest
+        Current manifest.
+    pinned : dict[str, str]
+        Relative path -> SHA-256 from a pin (may be empty).
+    rel : str
+        Path relative to the raw data directory.
+
+    Returns
+    -------
+    str or None
+        Known digest, or ``None`` for a file never recorded.
+
+    Raises
+    ------
+    OSError
+        If the pin and the manifest disagree.
+    """
+    previous = manifest.files.get(rel)
+    pin = pinned.get(rel)
+    if pin is not None and previous is not None and previous.sha256 != pin:
+        raise OSError(f"{rel}: manifest SHA-256 differs from the pin")
+    return pin or (previous.sha256 if previous is not None else None)
+
+
+def record_file(manifest: Manifest, entry: ManifestEntry, known: str | None) -> None:
+    """Add ``entry`` unless an identical file is already recorded.
+
+    Parameters
+    ----------
+    manifest : Manifest
+        Manifest updated in place.
+    entry : ManifestEntry
+        Entry describing the verified local file.
+    known : str or None
+        Digest the file had to match.
+
+    Raises
+    ------
+    OSError
+        If the file does not have the known digest.
+    """
+    if known is not None and entry.sha256 != known:
+        raise OSError(f"{entry.path}: SHA-256 differs from the known {known}")
+    previous = manifest.files.get(entry.path)
+    if previous is not None and (previous.bytes, previous.sha256) == (
+        entry.bytes,
+        entry.sha256,
+    ):
+        return
+    manifest.files[entry.path] = entry
 
 
 def read_manifest(path: Path, config: SnapshotConfig) -> Manifest:
@@ -521,6 +597,7 @@ def _fetch_dataset(
     raw_root: Path,
     dataset: str,
     manifest: Manifest,
+    pinned: dict[str, str] | None = None,
 ) -> None:
     """Download one Open Targets dataset and add its files to ``manifest``."""
     files = list_dataset(http, config, dataset)
@@ -534,14 +611,11 @@ def _fetch_dataset(
     target_dir = dataset_dir(raw_root, config, dataset)
     for remote in files:
         dest = target_dir / remote.name
-        download_file(http, remote.url, dest)
         rel = dest.relative_to(raw_root).as_posix()
-        previous = manifest.files.get(rel)
-        if previous is not None and previous.bytes == dest.stat().st_size:
-            continue
-        manifest.files[rel] = manifest_entry(
-            raw_root, dest, dataset, remote.url, config.release
-        )
+        known = known_sha256(manifest, pinned or {}, rel)
+        download_file(http, remote.url, dest, expected_sha256=known)
+        entry = manifest_entry(raw_root, dest, dataset, remote.url, config.release)
+        record_file(manifest, entry, known)
 
 
 def fetch_snapshot(
@@ -549,6 +623,7 @@ def fetch_snapshot(
     raw_root: Path,
     datasets: Iterable[str] | None = None,
     client: httpx.Client | None = None,
+    pin: Path | None = None,
 ) -> Manifest:
     """Download the configured datasets and update ``MANIFEST.json``.
 
@@ -563,6 +638,9 @@ def fetch_snapshot(
         derived datasets, figshare sources); all of them by default.
     client : httpx.Client, optional
         HTTP client (a new one is created and closed if omitted).
+    pin : Path, optional
+        Snapshot pin (``configs/snapshot-manifest.json``); its digests are
+        enforced on cached and downloaded files.
 
     Returns
     -------
@@ -578,6 +656,7 @@ def fetch_snapshot(
     """
     from targetbench.data.credible_set_stats import fetch_credible_set_stats
     from targetbench.data.figshare import fetch_figshare
+    from targetbench.data.integrity import load_pin, pinned_digests
 
     selected = list(datasets) if datasets is not None else config.names()
     unknown = sorted(set(selected) - set(config.names()))
@@ -587,17 +666,18 @@ def fetch_snapshot(
     http = client or httpx.Client(timeout=TIMEOUT, follow_redirects=True)
     manifest_path = raw_root / MANIFEST_NAME
     manifest = read_manifest(manifest_path, config)
+    pinned = pinned_digests(load_pin(pin) if pin is not None else None)
     figshare = {source.name: source for source in config.figshare}
     try:
         for name in config.names():
             if name not in selected:
                 continue
             if name in figshare:
-                fetch_figshare(http, figshare[name], raw_root, manifest)
+                fetch_figshare(http, figshare[name], raw_root, manifest, pinned)
             elif name in config.derived:
-                fetch_credible_set_stats(http, config, raw_root, manifest)
+                fetch_credible_set_stats(http, config, raw_root, manifest, pinned)
             else:
-                _fetch_dataset(http, config, raw_root, name, manifest)
+                _fetch_dataset(http, config, raw_root, name, manifest, pinned)
             write_manifest(manifest_path, manifest)
     finally:
         if own_client:

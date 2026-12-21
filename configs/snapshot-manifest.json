@@ -1,0 +1,868 @@
+{
+  "files": [
+    {
+      "bytes": 374587922,
+      "dataset": "replogle2022",
+      "path": "figshare/20029387.v1/K562_gwps_normalized_bulk_01.h5ad",
+      "sha256": "37e48c474d8b5dead4151f96ea8f5fe7bbe6beb10eeea48685b740c3f74490a2"
+    },
+    {
+      "bytes": 95350546,
+      "dataset": "replogle2022",
+      "path": "figshare/20029387.v1/rpe1_normalized_bulk_01.h5ad",
+      "sha256": "a3c5bfd0f15d63938bc80c9b8874b9cd761e3a23caf5ffe7966bae4e887ec89d"
+    },
+    {
+      "bytes": 4887804,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00000.parquet",
+      "sha256": "ecc97b9392f9cdfed94873c9526b2f3b20a1559840850be10297d0668794af9b"
+    },
+    {
+      "bytes": 4616615,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00001.parquet",
+      "sha256": "4e31242177b2a3bb14621914f7905216001b6c25011ed7894e73870153189d03"
+    },
+    {
+      "bytes": 5526678,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00002.parquet",
+      "sha256": "77c5d2720ed720f085268d8d2d8edc5dc01376b79e774ac621a9145981280ba9"
+    },
+    {
+      "bytes": 4318454,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00003.parquet",
+      "sha256": "a42320ff1767106a5860c5461709cca277cc6b36bfe4c58001cc06e0c431e06f"
+    },
+    {
+      "bytes": 4721066,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00004.parquet",
+      "sha256": "3f122993a68fd59e68089262c9db7531b5e961afe90b6e836fb26d6a112128ef"
+    },
+    {
+      "bytes": 5451727,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00005.parquet",
+      "sha256": "1f3a95a2337fc1387154600d1707b482e15c537c056d745423ca7c13281af868"
+    },
+    {
+      "bytes": 5430610,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00006.parquet",
+      "sha256": "9754b713de7671cd00d6e07f1a3c82289765f12a259339a052728383b8a972a5"
+    },
+    {
+      "bytes": 5013059,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00007.parquet",
+      "sha256": "cc91eff76be44697dd4914510eff4815c9d21dc32d42aaa3d281767b89bd1b6b"
+    },
+    {
+      "bytes": 6137004,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00008.parquet",
+      "sha256": "2046bd1d46baef0130e5e5f770c3cc3165ac46fc96e7016c541fff53d2a9cb02"
+    },
+    {
+      "bytes": 4605858,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00009.parquet",
+      "sha256": "d3bccf58c57eeedd5bbd2e7f032e80e5ee725d3c89fed2ac73f9a1b9cc0aca3e"
+    },
+    {
+      "bytes": 5259548,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00010.parquet",
+      "sha256": "21b443bdf360fa0d99dbe2e2e6b8732bf4297fba0ca43e2937bf06fd44febdcd"
+    },
+    {
+      "bytes": 5032193,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00011.parquet",
+      "sha256": "378dc7efb478195353a9f902e1d82ca0fc54f55f0a08cf829491a66f9ba1a496"
+    },
+    {
+      "bytes": 5153081,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00012.parquet",
+      "sha256": "41d894213261b950f8c09b9b865340abcf8fa76ca54943ad8e3595a5515b8f3b"
+    },
+    {
+      "bytes": 5390184,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00013.parquet",
+      "sha256": "bf8f7b499b206029fd5512c70334d9328135cee44b08f4776c69eb78023caa02"
+    },
+    {
+      "bytes": 5300399,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00014.parquet",
+      "sha256": "63a05bfd0cfff0c746bfe29d10672390aeb3e4efd9cdefebedb60e8b644aec95"
+    },
+    {
+      "bytes": 4274694,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00015.parquet",
+      "sha256": "a0b0b42cd880f27d790cbd332b8b49e03970235b50acbdc0c9a74b1dc7fa805d"
+    },
+    {
+      "bytes": 5596622,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00016.parquet",
+      "sha256": "c4739de0f29b440269e9080d66847542296ccddf13e4f5b85aac00491078b8ef"
+    },
+    {
+      "bytes": 5186668,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00017.parquet",
+      "sha256": "3d2419d074749db841fdc1dfea107ffab111fd5c0c35420592335306c34aaf84"
+    },
+    {
+      "bytes": 5548715,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00018.parquet",
+      "sha256": "3ddaf2457912eac3cb6826a90316abd8429c584354202d2003a7687e06b45b6f"
+    },
+    {
+      "bytes": 5254711,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00019.parquet",
+      "sha256": "aa4f5e749d3675cc9fa235f81e164ec8a04a6d07b9b31ec20651a095adfc7c3e"
+    },
+    {
+      "bytes": 5301103,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00020.parquet",
+      "sha256": "3af1635805371aab80501e6a1f211838a4e84d2b7ea141f768ff5f2d8c29a1f2"
+    },
+    {
+      "bytes": 5095667,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00021.parquet",
+      "sha256": "0d80b664e3da153097749e824970999317baf9572298a2a873f76189a4234314"
+    },
+    {
+      "bytes": 4699246,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00022.parquet",
+      "sha256": "28943836f588a7bc7605ab45cf11ce7dcb2aafe1055c3a92dc53ed22e81f5dda"
+    },
+    {
+      "bytes": 5134577,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00023.parquet",
+      "sha256": "dd4adae956aa61836cfd22656cf742895591782e3ca5b3578f4c7fad13cab1ff"
+    },
+    {
+      "bytes": 4829792,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00024.parquet",
+      "sha256": "39825dcae977f097753d6faa8fd49ce39b035b1515106b99010cb3824b6fd1db"
+    },
+    {
+      "bytes": 5506002,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00025.parquet",
+      "sha256": "f01f4e8fb9ec6097db211438d3ea620712e8ee0f61759d17c1f07a4ed3f196f2"
+    },
+    {
+      "bytes": 4830100,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00026.parquet",
+      "sha256": "0e5d8a47d851c268c7b8d4b0b6b5a1e0f9c01ab7b58316bd75b4bf09f768cadb"
+    },
+    {
+      "bytes": 5221701,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00027.parquet",
+      "sha256": "fa5e77231563878326e91e62c587749f99f00a64891aae6f3f483c4630a39546"
+    },
+    {
+      "bytes": 5554617,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00028.parquet",
+      "sha256": "56b11e6af56c408e2147e75cf77f5e60f6443c2e695c6f35543c138cefe746a6"
+    },
+    {
+      "bytes": 5201580,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00029.parquet",
+      "sha256": "c54cf121756a83d6afc814cbc14f728ad342652b37a6cae5a19e0a4ac1720433"
+    },
+    {
+      "bytes": 5045043,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00030.parquet",
+      "sha256": "e4e889f72a4adbdfd7abf10c7b251daeb1407f4777595a786682f9ca78b72700"
+    },
+    {
+      "bytes": 4708154,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00031.parquet",
+      "sha256": "aee303430d5c38680504eaa5c99eb74930aa4eb661bf186783efa36b55363571"
+    },
+    {
+      "bytes": 5709257,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00032.parquet",
+      "sha256": "3cf07888e9114da820e6f2dbedbff933add2faaed36a5957539d84587a898ff4"
+    },
+    {
+      "bytes": 4805062,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00033.parquet",
+      "sha256": "8ea67766a4b6accf9fc4e0fed48b511fc6507f708e197953b87c6a39b9129bb1"
+    },
+    {
+      "bytes": 4838071,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00034.parquet",
+      "sha256": "f323486bab9e3794b564aa1985ec6eecf7be86cba39f34c70b4f1631775da2d9"
+    },
+    {
+      "bytes": 4976349,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00035.parquet",
+      "sha256": "a76b578879f30b971ac50b03d6bc3e480c388587caeee23343ee704af0ddab47"
+    },
+    {
+      "bytes": 6011337,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00036.parquet",
+      "sha256": "9fe5d5838b14a4d294415a18815c77e26b7d128bea71f9d74f493ee4d2c6a118"
+    },
+    {
+      "bytes": 5553433,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00037.parquet",
+      "sha256": "78a96ffc118b90c078ef10d78f1c994309c6ee2d342ff12d81f9fb9a639f9437"
+    },
+    {
+      "bytes": 5539076,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00038.parquet",
+      "sha256": "6dfb26dce352c2827c0ccbc2d600b4fd05f38187a982a073b1fd308f0e753f68"
+    },
+    {
+      "bytes": 5259652,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00039.parquet",
+      "sha256": "bbfde099a6408f45e940d96aba84452bc58aeae7a5a2979e21a6762d8e91e735"
+    },
+    {
+      "bytes": 5607101,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00040.parquet",
+      "sha256": "01c1e8c907d50c9fd0f0984b5c56b7402810cba164b6b092c67c72a1d4aa807d"
+    },
+    {
+      "bytes": 5266400,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00041.parquet",
+      "sha256": "3676942c1e9a1176777011357b1828bdf10a564869c76c2232c6359f2cfc462e"
+    },
+    {
+      "bytes": 6113328,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00042.parquet",
+      "sha256": "c2a37b09fe8906538180781ccd6bf8850e69c30bf54c09d292eaf76eb08343c9"
+    },
+    {
+      "bytes": 5404048,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00043.parquet",
+      "sha256": "caae4d5c0342fb59d0b64ffa22e647f34e3d98f826658f0206c51a389f73d6b1"
+    },
+    {
+      "bytes": 5978104,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00044.parquet",
+      "sha256": "fb84275c0ba8d472395c232805bbf2b95115e3430b78cca69eb3d71705845a0c"
+    },
+    {
+      "bytes": 6085453,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00045.parquet",
+      "sha256": "4ea82dae450cbeb82195f3d1b3fd5f77765c660315a31a2a705dc258ff7127fd"
+    },
+    {
+      "bytes": 4744921,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00046.parquet",
+      "sha256": "549875fc34b2c81be0fdf72160e1354ee3f786996c716996efb218387f957f45"
+    },
+    {
+      "bytes": 5303448,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00047.parquet",
+      "sha256": "fa85f78419f32605a30a7c0674449052f5e881f63022d1b0bc778466e67f2a5f"
+    },
+    {
+      "bytes": 6465147,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00048.parquet",
+      "sha256": "27f7f7f632ca113ca67f1b625836805319cc0ca4652736ddeb09279c62e79fda"
+    },
+    {
+      "bytes": 5765001,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00049.parquet",
+      "sha256": "d93574ed8335e8a0c5290f424a920b9e6e15cc802ef65ec2de309379e390fd38"
+    },
+    {
+      "bytes": 5502118,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00050.parquet",
+      "sha256": "8c45a5a724deb0a6338734ca85ac2215b375ebbfeefeec0f9b6d8729069818ec"
+    },
+    {
+      "bytes": 5921492,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00051.parquet",
+      "sha256": "aec4b1b3d22051341cdc6c094e5d2d17f3de3eb5c894b3bf8d1166530da84606"
+    },
+    {
+      "bytes": 5293960,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00052.parquet",
+      "sha256": "b6dfec0c474674290f686270f1afbe7ac657b232d9be236467857f787d3c3d69"
+    },
+    {
+      "bytes": 5553978,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00053.parquet",
+      "sha256": "da51688943555576ade7078554953695c0b0998458276893adbb5abae30f2e05"
+    },
+    {
+      "bytes": 5051757,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00054.parquet",
+      "sha256": "e4016dbe4e89bfacfddac11b6a49dd4a1472378daddc852254ecfa231cf7cf5b"
+    },
+    {
+      "bytes": 4570045,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00055.parquet",
+      "sha256": "8c5b63d8f5923e2d38faeb2a10efdfb5f1925ddb1d1626d7aff0f55bb04695cd"
+    },
+    {
+      "bytes": 5210636,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00056.parquet",
+      "sha256": "16332c087f625dd0a9c960c004380d68929269ffcd77c969e904b73455d7ab89"
+    },
+    {
+      "bytes": 5895119,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00057.parquet",
+      "sha256": "033509790523ec9d58c8de291e45f8c5c7152b45b9122948853130f0f4ab1839"
+    },
+    {
+      "bytes": 5940913,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00058.parquet",
+      "sha256": "0f41cffc5c2b1c21b4c2f81dfcb9a55d82c984bab64a101e31db5f53b5140771"
+    },
+    {
+      "bytes": 5805165,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00059.parquet",
+      "sha256": "0647cf53534bdabe9f59c48bb5eb664cbaccfc47c701d6ee696b3a60047f4434"
+    },
+    {
+      "bytes": 5302002,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00060.parquet",
+      "sha256": "c1ac45a643d6887813e25626b6e0cbe9d60f7aff81dc1a995ae3fde99a0095c6"
+    },
+    {
+      "bytes": 5724819,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00061.parquet",
+      "sha256": "5a8e6b1d7d8d9f38f0567f2388dd60b4082a0b96c6d2e48c6609d771e1e203ce"
+    },
+    {
+      "bytes": 6611213,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00062.parquet",
+      "sha256": "fa76eb01c7717b6ba53653227704cfd2107937dffb9617e62002e4ac25560968"
+    },
+    {
+      "bytes": 5513023,
+      "dataset": "association_by_datatype_direct",
+      "path": "opentargets/26.12/association_by_datatype_direct/part-00063.parquet",
+      "sha256": "47edd4fda2ba08ec2096c7b4d58cc9bab517d5124b97bfb61ce46cfe031b87f5"
+    },
+    {
+      "bytes": 4781811,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00000.parquet",
+      "sha256": "e7ad464493bfddca3318e6a5e2cd180793d47a26a163d8b8f11b098f9659cac5"
+    },
+    {
+      "bytes": 4481073,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00001.parquet",
+      "sha256": "1f40af9348bae1e71db3f3d325a4cf00c25935f089dcbd3b725a5d057a8cddd5"
+    },
+    {
+      "bytes": 5404263,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00002.parquet",
+      "sha256": "04a56b1ecd9e91f6e038bb941f6856e6eff07a42f66d04d762560ee59148eae9"
+    },
+    {
+      "bytes": 4213426,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00003.parquet",
+      "sha256": "a570b70a46e5bfeff125ecc43c10fe4055178d00a45ea93ecf230dc4e38f9bbf"
+    },
+    {
+      "bytes": 4618161,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00004.parquet",
+      "sha256": "943cf0916249a6c6e4fa56610a678533919ef93a1eaa817c0438f33489c795de"
+    },
+    {
+      "bytes": 5307459,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00005.parquet",
+      "sha256": "31260048d4e2f696401ed6fe9767fae0d787c75cf1f493f79cf54b8aa8d9c49b"
+    },
+    {
+      "bytes": 5311270,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00006.parquet",
+      "sha256": "7be65674d56e792db0fcc473e7a2d168f5aac74dc42c90df494dc73b2ae1f8c7"
+    },
+    {
+      "bytes": 4881076,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00007.parquet",
+      "sha256": "806349f620cf89a56094c534e53bcb5ad8551ade00a32472e0075f987876fdf2"
+    },
+    {
+      "bytes": 5995707,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00008.parquet",
+      "sha256": "2918a973c2f4be96ea9cea341c015c96dc95221565bc63c634d5bd8a4ad98849"
+    },
+    {
+      "bytes": 4478532,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00009.parquet",
+      "sha256": "5c004b5adb0a1cb0015d02bf0fa5168e360e969f5a1136308c5e31057b1a15b8"
+    },
+    {
+      "bytes": 5118152,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00010.parquet",
+      "sha256": "ba3c93c786d641e85dc83cf5604747dc28fbc190f01c67480a8a3ca2607db978"
+    },
+    {
+      "bytes": 4935122,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00011.parquet",
+      "sha256": "1ea7651a09db6330c9011306c3f779c14314caabd3f2c8a51bb15f2b06b37954"
+    },
+    {
+      "bytes": 5043959,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00012.parquet",
+      "sha256": "1f5d9e5d533d2361ba1674f7ea2db4699a692be1e03fc0e270011153d31e080b"
+    },
+    {
+      "bytes": 5280541,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00013.parquet",
+      "sha256": "5c59f1716f2a69b1ef411379a666a7bea39fd6baa1ae672bb1ccfb7896731218"
+    },
+    {
+      "bytes": 5195236,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00014.parquet",
+      "sha256": "22965bc63fd1ad8a5160db9ebcdf1fbd9cf33fee844b3360d82c9ae5507ccd90"
+    },
+    {
+      "bytes": 4169339,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00015.parquet",
+      "sha256": "3d59d1aa157e584928b939c7a4eb54a0b95ec8db0902d1d417c3a34a9909fac3"
+    },
+    {
+      "bytes": 5463826,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00016.parquet",
+      "sha256": "5e82accac116a56fd4b2f0db88578795cbab3f5954e86275ff22c84d3a10f9e2"
+    },
+    {
+      "bytes": 5033091,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00017.parquet",
+      "sha256": "f4976ee6632c377568073b576581d1c4bb345a118b8bbb3ded34d888daba9542"
+    },
+    {
+      "bytes": 5404590,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00018.parquet",
+      "sha256": "7180ef1f87db6fdee05535ae22f8c32d8b7afdce39d35deba91c282dd8e219b1"
+    },
+    {
+      "bytes": 5138177,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00019.parquet",
+      "sha256": "b2cf4b9abad825128bbfb36b056847101297174988eacdc26ef9106b8b57fd48"
+    },
+    {
+      "bytes": 5171005,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00020.parquet",
+      "sha256": "a6d2c1a39203d160c9c85e5af0cadd87a142fc78f74026a6d2e3f87e99fd13b4"
+    },
+    {
+      "bytes": 4986933,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00021.parquet",
+      "sha256": "a58906af7fd9e93ae8c42d53bec3efde66fc53bf9b5e2db74358004c94377967"
+    },
+    {
+      "bytes": 4559698,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00022.parquet",
+      "sha256": "9fd8e4a33134e92a8d106809ab62c266e8d8e9f7fa9e9fb9f94211d94ffb8039"
+    },
+    {
+      "bytes": 5027402,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00023.parquet",
+      "sha256": "e66e1936fb57b3693f87cad1bc10d8739076205123676a607f585a742715623b"
+    },
+    {
+      "bytes": 4690505,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00024.parquet",
+      "sha256": "d2daf733f7962e4077ab5c530889633106534664f05cd9c44f390950d6c652dd"
+    },
+    {
+      "bytes": 5331324,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00025.parquet",
+      "sha256": "2b56e4f66823d01baad1bfea307dc4258f4f4e0c2fd0925d8f13e6a70224ab31"
+    },
+    {
+      "bytes": 4726449,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00026.parquet",
+      "sha256": "a8d062814733e4eb3ce23a252157fb5f16b7324b6ed594b43b9dcb2d61a1bd24"
+    },
+    {
+      "bytes": 5086718,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00027.parquet",
+      "sha256": "af911b771cafaa23a866b08049b79cfd79d7c2c5fc0c08ad51949de4ec7ee097"
+    },
+    {
+      "bytes": 5407671,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00028.parquet",
+      "sha256": "1663956eff766ae7095d2f88d29eb3d208cdd1265addc39f1a73f5c4684203d3"
+    },
+    {
+      "bytes": 5064947,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00029.parquet",
+      "sha256": "77b40d576d7d14c89e0b56d688049d3436281ae33e35ae10f8c941c8cf210103"
+    },
+    {
+      "bytes": 4925860,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00030.parquet",
+      "sha256": "b53f963badd1d7fb7106abf3b7eb375dec601ea8784d9bb24dff54c204b483a6"
+    },
+    {
+      "bytes": 4606769,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00031.parquet",
+      "sha256": "7d6bc2188fd42c37e8d80d77df8d4ee5d646beb2ad85a35855530257909b9deb"
+    },
+    {
+      "bytes": 5590667,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00032.parquet",
+      "sha256": "81c3659ad56c2bf145186cad546ba6b90a7f387a4fc6a20c7cf0534e69349e3e"
+    },
+    {
+      "bytes": 4710372,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00033.parquet",
+      "sha256": "48a4849310398f2f7cfc52949ac3df86aa9433f6c2d25ef1c194a3e711473f3a"
+    },
+    {
+      "bytes": 4712117,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00034.parquet",
+      "sha256": "70398f4e7a64ee915e4b4d1224da18aa83c59533b74cd1f9196241d75453d2f2"
+    },
+    {
+      "bytes": 4863607,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00035.parquet",
+      "sha256": "1bd726196629eeeed7622624dc560a6431aaf862a3157496982585759bd6b6d9"
+    },
+    {
+      "bytes": 5864478,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00036.parquet",
+      "sha256": "a6814d53748c334ff1e3e5f58dc527f43ff9ed9695fe6f995b2ff5d838985262"
+    },
+    {
+      "bytes": 5401374,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00037.parquet",
+      "sha256": "cc180d23a70213e98a4006b741dccd7fe9fe0156c3363568a6ebc76ce71fc512"
+    },
+    {
+      "bytes": 5386293,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00038.parquet",
+      "sha256": "6f4129113a313b385974518fa3faab62087d8b1a1da18679e6764c39392698e1"
+    },
+    {
+      "bytes": 5125508,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00039.parquet",
+      "sha256": "907cfd072166d1a12e7bdcf7b1bceb8db45812c40d1ba1f17ee73f6669bdfa43"
+    },
+    {
+      "bytes": 5477817,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00040.parquet",
+      "sha256": "17368b0dc1b38203dec1308ce1e55cb447ca8600a4f4b4662fab98facc170714"
+    },
+    {
+      "bytes": 5133013,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00041.parquet",
+      "sha256": "483b2f6bf9e46a9b671347f263e8cc03866abde3769a45e2e30e8be394ac4b77"
+    },
+    {
+      "bytes": 5964845,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00042.parquet",
+      "sha256": "58c11ffa283ddbe34b3c88e0a23504fa82f273aa0eff2510d83f1d0230894ee8"
+    },
+    {
+      "bytes": 5300134,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00043.parquet",
+      "sha256": "d4fcdfe21ec0467465e5d2dacdf7bf762e771a0b13e4685af8c8e997671abc05"
+    },
+    {
+      "bytes": 5859496,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00044.parquet",
+      "sha256": "359aa5e54ade7043d0896c6cf45718c1eefd0f7bc6f3f4936b45591731b29c98"
+    },
+    {
+      "bytes": 5944002,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00045.parquet",
+      "sha256": "0748a25febc83f6cab99e16f183538879932f4b0c82b466ef1ca18238ebbd322"
+    },
+    {
+      "bytes": 4615092,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00046.parquet",
+      "sha256": "578730bfca3d77accaa0d3db5040afd5e9eb72c9acf5c03ce5972ad127449d90"
+    },
+    {
+      "bytes": 5157818,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00047.parquet",
+      "sha256": "c69f1592aff9d6ba65621d284004258ef9e8152db0d5160a0b30fb0b64b768a9"
+    },
+    {
+      "bytes": 6312594,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00048.parquet",
+      "sha256": "9228ac86714bc48c7cf77a82169feb72d5b1700ac94b5d5ae21b820dc51b5fca"
+    },
+    {
+      "bytes": 5615777,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00049.parquet",
+      "sha256": "44f789077274fabb1ea68759906b674ccdf4dec529e310b1fc51441752b178a2"
+    },
+    {
+      "bytes": 5372689,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00050.parquet",
+      "sha256": "c8f842cb342fc14b7d24e16fbbe20082aa936b84e45301f0bbd6e332f9836422"
+    },
+    {
+      "bytes": 5772848,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00051.parquet",
+      "sha256": "add427153aec8d82f9d385b9d4f2a8242d77cdfb96a9bb84cce15b6a07a12dc6"
+    },
+    {
+      "bytes": 5157575,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00052.parquet",
+      "sha256": "25f011ed44255670b9a0a5c6d154956c3c80783843f41417c34a6dc2d38a3bc5"
+    },
+    {
+      "bytes": 5421057,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00053.parquet",
+      "sha256": "4da370196fb677b0672085ad5a662617f5f45783dfd0737ee72ce77cfb4c4632"
+    },
+    {
+      "bytes": 4917198,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00054.parquet",
+      "sha256": "44bcf172c0acd68bbbe693f819e48c0b678eb23a29b439807c3fe80afac8ba6f"
+    },
+    {
+      "bytes": 4449003,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00055.parquet",
+      "sha256": "cb39e7494df84cbb973c9b43f1d598d92bd283fe56cb11f137f5ebe071bdc246"
+    },
+    {
+      "bytes": 5089782,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00056.parquet",
+      "sha256": "8804fff8f505781035337aa61f5546762f7663a96e9d5632ef1caa3e240fe5f1"
+    },
+    {
+      "bytes": 5786761,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00057.parquet",
+      "sha256": "3047e718495429cb7adbbf5f068ca614dc00ea7ff7a2defa90376e67c422793c"
+    },
+    {
+      "bytes": 5791895,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00058.parquet",
+      "sha256": "1581abfc32576414608706644b363b9ebc880e5fe7622c0d943074543d4999dd"
+    },
+    {
+      "bytes": 5679560,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00059.parquet",
+      "sha256": "88629030589d21585678c8d8b395cf402fcce54931ce3a9967c649ba36eec9c4"
+    },
+    {
+      "bytes": 5137092,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00060.parquet",
+      "sha256": "1c354d377ac4883ec044301337ce584fe8b6e2420007113a839cf2f05d0a7e43"
+    },
+    {
+      "bytes": 5587132,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00061.parquet",
+      "sha256": "beca8b7d89d07bb8961b67f314aa38012194b2fc680341cf8df4d16b42288ed6"
+    },
+    {
+      "bytes": 6426180,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00062.parquet",
+      "sha256": "0d348bede7cac0c0d1d1a8bbce9d12fef642855906c6580e9d183c6d5be34202"
+    },
+    {
+      "bytes": 5375049,
+      "dataset": "association_overall_direct",
+      "path": "opentargets/26.12/association_overall_direct/part-00063.parquet",
+      "sha256": "6f709907342a5a03902e504facd35b83e495fe24c092838dcd755bd4339d674d"
+    },
+    {
+      "bytes": 354374079,
+      "dataset": "credible_set",
+      "path": "opentargets/26.12/credible_set/00000000.parquet",
+      "sha256": "64a580726d47fbc00931bf425c803f88ec0724e2874a1f786aadb9fca049da47"
+    },
+    {
+      "bytes": 71798347,
+      "dataset": "credible_set_stats",
+      "path": "opentargets/26.12/credible_set_stats/part-00000.parquet",
+      "sha256": "e9921a3debeb479376cd5ae046928360766416bc2675d58b7ebf65c78ffd2970"
+    },
+    {
+      "bytes": 6740230,
+      "dataset": "disease",
+      "path": "opentargets/26.12/disease/00000000.parquet",
+      "sha256": "6407c138f1b239a842f56c52ff746481a72384efd2c66a8a491dd0f341f76310"
+    },
+    {
+      "bytes": 433290,
+      "dataset": "drug_mechanism_of_action",
+      "path": "opentargets/26.12/drug_mechanism_of_action/00000000.parquet",
+      "sha256": "7372be5218a54be4b723656b897c52707493a22439e34a6460cd63e8e3f53789"
+    },
+    {
+      "bytes": 7005520,
+      "dataset": "drug_molecule",
+      "path": "opentargets/26.12/drug_molecule/00000000.parquet",
+      "sha256": "79ebd0a8f1f96c06ad6216828b83482a3223212230d50066c38f2ceb543661ce"
+    },
+    {
+      "bytes": 230317105,
+      "dataset": "l2g_prediction",
+      "path": "opentargets/26.12/l2g_prediction/00000000.parquet",
+      "sha256": "36e3010b171e39d2d44b06eee754c7c642c03dd1673f208de476dfa13badfc41"
+    },
+    {
+      "bytes": 230176181,
+      "dataset": "l2g_prediction",
+      "path": "opentargets/26.12/l2g_prediction/00000001.parquet",
+      "sha256": "41e2a3196a2c88084dee7d200e63fc6f028e9f1dff71cbba2bbb7f50d64de0cd"
+    },
+    {
+      "bytes": 202966238,
+      "dataset": "l2g_prediction",
+      "path": "opentargets/26.12/l2g_prediction/00000002.parquet",
+      "sha256": "da97ad42d3da4f6db015fd450c44a37e06f141482d87cb0ae652265537a434b9"
+    },
+    {
+      "bytes": 88832812,
+      "dataset": "study",
+      "path": "opentargets/26.12/study/00000000.parquet",
+      "sha256": "23e5824195fe8a3a501175f4752458d042ae020bd40360b9d8aaa2230b3fc086"
+    },
+    {
+      "bytes": 22913092,
+      "dataset": "study",
+      "path": "opentargets/26.12/study/00000001.parquet",
+      "sha256": "d523dec8fa15c2753780b5f0b02e11001356fbcb14bbedd8c14789990df73703"
+    },
+    {
+      "bytes": 21482174,
+      "dataset": "target",
+      "path": "opentargets/26.12/target/00000000.parquet",
+      "sha256": "ded9b23ddf20b8e9f8132d8e1afd6ac6997757503e6d766da8013d9cbecbd0cc"
+    },
+    {
+      "bytes": 188635074,
+      "dataset": "target_essentiality",
+      "path": "opentargets/26.12/target_essentiality/00000000.parquet",
+      "sha256": "1345354005fe6eba6d38026ffcfb1e9080a805ab1bbaea117244e2f6265fb0e5"
+    },
+    {
+      "bytes": 132631,
+      "dataset": "target_tractability",
+      "path": "opentargets/26.12/target_tractability/00000000.parquet",
+      "sha256": "2c37f0c82122cf99260acb5b0a77c47a5fac06b4dbf151d07929a2b5ccd29ae8"
+    }
+  ],
+  "fingerprint": "81c7d8a40a142ee0e59934c08a57f45d27f44ebf2932b62c4405cf9315ed3b37",
+  "note": "Retrospective pin, recorded on 2026-12-20 (v1.0.1) from data/raw/MANIFEST.json after the snapshot had been fetched and used to build the v1 store, questions and runs. It documents the exact bytes v1 used; it was not committed before results were seen and is not a preregistration.",
+  "pin_kind": "retrospective",
+  "release": "26.12",
+  "schema": "targetbench.snapshot-pin/1",
+  "source": "opentargets"
+}

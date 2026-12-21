@@ -18,7 +18,9 @@ from targetbench.data.snapshot import (
     Manifest,
     _with_retries,
     download_file,
+    known_sha256,
     manifest_entry,
+    record_file,
 )
 from targetbench.logging import get_logger
 
@@ -77,7 +79,11 @@ def list_article_files(
 
 
 def fetch_figshare(
-    client: httpx.Client, source: FigshareSource, raw_root: Path, manifest: Manifest
+    client: httpx.Client,
+    source: FigshareSource,
+    raw_root: Path,
+    manifest: Manifest,
+    pinned: dict[str, str] | None = None,
 ) -> None:
     """Download the configured files of one figshare article version.
 
@@ -91,13 +97,15 @@ def fetch_figshare(
         Raw data directory.
     manifest : Manifest
         Manifest updated in place.
+    pinned : dict[str, str], optional
+        Relative path -> SHA-256 from the snapshot pin.
 
     Raises
     ------
     ValueError
         If a configured file is not in the article version.
     OSError
-        If a downloaded file does not match the published MD5.
+        If a file does not match the published MD5 or the known SHA-256.
     """
     remote = list_article_files(client, source)
     missing = sorted({f.name for f in source.files} - set(remote))
@@ -108,16 +116,15 @@ def fetch_figshare(
         record = remote[wanted.name]
         dest = directory / wanted.name
         url = record["download_url"]
-        logger.info("%s: %s (%d bytes)", source.name, wanted.name, record["size"])
-        download_file(client, url, dest, expected=int(record["size"]))
         rel = dest.relative_to(raw_root).as_posix()
-        previous = manifest.files.get(rel)
-        if previous is not None and previous.bytes == dest.stat().st_size:
-            continue
+        known = known_sha256(manifest, pinned or {}, rel)
+        logger.info("%s: %s (%d bytes)", source.name, wanted.name, record["size"])
+        download_file(
+            client, url, dest, expected=int(record["size"]), expected_sha256=known
+        )
         expected_md5 = record.get("computed_md5") or record.get("supplied_md5")
         if expected_md5 and md5_file(dest) != expected_md5:
             dest.unlink()
             raise OSError(f"{url}: MD5 differs from figshare's {expected_md5}")
-        manifest.files[rel] = manifest_entry(
-            raw_root, dest, source.name, url, source.release
-        )
+        entry = manifest_entry(raw_root, dest, source.name, url, source.release)
+        record_file(manifest, entry, known)

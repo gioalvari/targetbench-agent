@@ -57,6 +57,7 @@ from targetbench.logging import get_logger
 from targetbench.mcp_server import TOOL_NAMES, build_server
 from targetbench.paths import default_store_path
 from targetbench.questions import Question
+from targetbench.store import read_store_snapshot
 from targetbench.tools import TargetBenchTools
 from targetbench.trace import AgentTurn, ToolStatus, ToolStep
 
@@ -265,6 +266,7 @@ class InProcessTransport:
         self.impl = (
             tools if isinstance(tools, TargetBenchTools) else TargetBenchTools(tools)
         )
+        self.snapshot = getattr(self.impl.store, "snapshot", None)
         server = build_server(self.impl)
         self.instructions = server.instructions or ""
         self._specs = [
@@ -378,6 +380,9 @@ class McpStdioTransport:
     ) -> None:
         """Start the server and initialise the session."""
         command, args = server_command(store_path)
+        # The server opens the same file; read its snapshot meta here so the
+        # run records which verified snapshot the subprocess served.
+        self.snapshot = read_store_snapshot(store_path)
         params = StdioServerParameters(
             command=command, args=args, cwd=os.getcwd(), env=None
         )
@@ -570,8 +575,14 @@ class Agent(Condition):
         -------
         dict
             ``{"agent": ...}``: transport, tools, schema digest, budget,
-            character limit.
+            character limit and ``snapshot`` (store fingerprint from the
+            DuckDB ``meta``; ``status`` is ``verified``,
+            ``unverified_legacy_store`` or ``unknown_transport`` for an
+            injected transport that does not report one).
         """
+        snapshot = getattr(self.transport, "snapshot", None)
+        if snapshot is None:
+            snapshot = {"fingerprint": None, "status": "unknown_transport"}
         return {
             "agent": {
                 "transport": self.transport.name,
@@ -583,6 +594,7 @@ class Agent(Condition):
                 "tool_budget": self.budget,
                 "result_char_limit": self.char_limit,
                 "final_turn_message": FINAL_TURN_MESSAGE,
+                "snapshot": dict(snapshot),
             }
         }
 

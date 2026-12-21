@@ -1,7 +1,7 @@
 # Datasets
 
-Evidence comes from three families, all frozen and recorded in
-`data/raw/MANIFEST.json`:
+Evidence comes from three families, all frozen, recorded in
+`data/raw/MANIFEST.json` and pinned by `configs/snapshot-manifest.json`:
 
 | Family | Source | Version | Licence |
 | --- | --- | --- | --- |
@@ -12,10 +12,12 @@ Evidence comes from three families, all frozen and recorded in
 Open Targets data are downloaded as parquet from
 `https://ftp.ebi.ac.uk/pub/databases/opentargets/platform/26.12/output/`.
 `tbench fetch` lists each dataset directory (Apache index page), streams every
-parquet part to `data/raw/opentargets/26.12/<dataset>/` (skipping files
-already present with the server's `Content-Length`; transient errors are
+parquet part to `data/raw/opentargets/26.12/<dataset>/` (reusing a file
+already present only when its size matches the server's `Content-Length` and
+its SHA-256 matches the pinned or recorded digest; transient errors are
 retried, the EBI mirror sometimes refuses connections) and records URL, bytes,
-SHA-256, release and fetch time per file in `data/raw/MANIFEST.json`.
+SHA-256, release and fetch time per file in `data/raw/MANIFEST.json`. See
+[Snapshot integrity and pin](#snapshot-integrity-and-pin-v101).
 `configs/snapshot.yaml` is the single source of truth for the release and the
 dataset list; datasets over 1.5 GB are refused.
 
@@ -45,6 +47,61 @@ in ~20 s on a laptop (M-series, 8 threads).
 Not downloaded: `variant` (~2.2 GB; only needed for rsIDs, lead variants are
 reported as `chr_pos_ref_alt`), `credible_set_variant` (~4.3 GB by the index,
 ~3.2 GB by `Content-Length`; projected instead, see below).
+
+## Snapshot integrity and pin (v1.0.1)
+
+- **CLI.** `tbench fetch` and `tbench build-store` with the default
+  `configs/snapshot.yaml` (given or omitted, relative or absolute path)
+  enforce `configs/snapshot-manifest.json` next to it. If that pin is missing
+  they stop with an error; it is never silently skipped. A custom
+  `--config` has no default pin (synthetic and custom fixtures keep working);
+  pass `--pin PATH` to enforce one. An explicit `--pin` that does not exist
+  is also an error.
+- **Fetch.** A cached file is reused only when its size and, when known, its
+  SHA-256 match. The known digest comes from the pin (see CLI above) or from
+  the existing `MANIFEST.json` entry. A cached
+  file with another digest is downloaded again; a download (or a new
+  `credible_set_stats` derivation) whose digest differs from the known one is
+  discarded with an error, so a recorded digest is never overwritten by
+  different bytes. Figshare files are also checked against figshare's MD5.
+  Cached files are re-hashed on every fetch.
+- **Build.** Before writing anything, `build_store` runs
+  `targetbench.data.integrity.verify_snapshot`: `MANIFEST.json` must list
+  exactly the configured inventory (every Open Targets dataset, the derived
+  `credible_set_stats`, every configured figshare file; nothing else), the
+  dataset directories must hold exactly those files (including checks for
+  hidden Parquet files and `.part` leftovers; `.DS_Store` is ignored),
+  and every file must have the recorded size and streaming
+  SHA-256 (a same-size corruption fails). With a pin, the manifest must list
+  exactly the pinned paths, sizes and digests. Any failure raises before the
+  existing store is touched.
+- **Fingerprint.** SHA-256 of a compact JSON object with sorted keys `files`,
+  `release` and `source`. `files` is a list of `[path, bytes, sha256]` rows
+  sorted by path relative to `data/raw` (no URLs, fetch times or machine paths).
+  It is stored in the DuckDB `meta` table (`snapshot_fingerprint`,
+  `snapshot_n_files`, `snapshot_bytes`, `snapshot_pin`) and copied by the
+  agent condition into `run.json` (`settings.agent.snapshot`), for both the
+  in-process and the real stdio MCP transport (read from the store file the
+  server subprocess opens). An injected test transport that reports nothing
+  is recorded as `{"fingerprint": null, "status": "unknown_transport"}`.
+- **Pin.** `configs/snapshot-manifest.json` lists the 143 files of the v1
+  snapshot (fingerprint `81c7d8a40a142ee0e59934c08a57f45d27f44ebf2932b62c4405cf9315ed3b37`,
+  2,569,738,858 bytes). It is a **retrospective** pin (`pin_kind`), written
+  on 2026-12-20 from the local `MANIFEST.json` after the snapshot had been
+  fetched and used for the v1 store, questions and runs; all 143 files were
+  re-hashed and matched. It documents the files available for replay, not
+  independent proof of the original store's inputs or a preregistered hash.
+- **Legacy stores and runs.** Stores built before v1.0.1 have no
+  `snapshot_*` keys; they open as before and report
+  `status: "unverified_legacy_store"` with a `null` fingerprint (never a
+  value computed later from the raw files, which might differ from what was
+  built). Rebuild the store to record a verified fingerprint. Existing
+  `run.json` files are not rewritten; new agent runs carry the extra
+  `snapshot` setting, so a partial agent run started before v1.0.1 no longer
+  matches the settings and is not resumed.
+- **Fixtures.** `tests/synthetic.py::write_manifest_for(raw, config)` writes a
+  manifest for any synthetic or custom raw tree that follows a
+  `SnapshotConfig`.
 
 ## Columns used (as found in 26.12)
 

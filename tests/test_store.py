@@ -126,3 +126,18 @@ def test_missing_screen_raises(raw_root: Path, tmp_path: Path) -> None:
     config.figshare[0].files[0].name = "absent.h5ad"
     with pytest.raises(FileNotFoundError, match="tbench fetch --dataset screens"):
         build_store(config, raw_root, tmp_path / "x.duckdb")
+
+
+def test_legacy_store_reports_unverified(tmp_path: Path) -> None:
+    import duckdb
+
+    from targetbench.store import read_store_snapshot
+
+    path = tmp_path / "legacy.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
+    con.execute("INSERT INTO meta VALUES ('source', 'opentargets'), ('release', 'x')")
+    con.close()
+    snap = read_store_snapshot(path)
+    assert snap["status"] == "unverified_legacy_store"
+    assert snap["fingerprint"] is None and snap["release"] == "x"
