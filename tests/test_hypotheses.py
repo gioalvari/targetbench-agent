@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from targetbench import analysis as an
 from targetbench import cli
 from targetbench import hypotheses as hy
-from targetbench.benchmark import write_benchmark
+from targetbench.benchmark import MANIFEST_NAME, sha256_file, write_benchmark
 from targetbench.eval import RECORDS_NAME, RUN_NAME, QuestionRecord
 from targetbench.llm import NominalPrice
 from targetbench.questions import Question
@@ -120,6 +120,15 @@ def _records(condition: str, flip: bool = False) -> list[QuestionRecord]:
     return records
 
 
+def _hashes(bench: Path, split: str) -> dict[str, str]:
+    """Benchmark hashes as ``run_eval`` records them."""
+    return {
+        "version": "v1",
+        f"{split}.jsonl": sha256_file(bench / f"{split}.jsonl"),
+        MANIFEST_NAME: sha256_file(bench / MANIFEST_NAME),
+    }
+
+
 def _write(
     root: Path,
     run_id: str,
@@ -128,6 +137,7 @@ def _write(
     model: str = "m",
     flip: bool = False,
     price: bool = True,
+    bench: Path | None = None,
 ) -> Path:
     run_dir = root / run_id
     run_dir.mkdir(parents=True)
@@ -137,6 +147,8 @@ def _write(
         "condition": condition,
         "split": split,
     }
+    if bench is not None:
+        meta["benchmark"] = _hashes(bench, split)
     if price:
         meta["model"]["nominal_price"] = {
             "input_usd_per_mtok": 1.0,
@@ -448,7 +460,9 @@ def test_cli_analyze(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert (out / "analysis__dev__llm_only__m+dev__rag__m.md").exists()
     test_paths = [
-        _write(tmp_path / "runs", f"test__{c}__{'x' * 120}", c, split="test")
+        _write(
+            tmp_path / "runs", f"test__{c}__{'x' * 120}", c, split="test", bench=bench
+        )
         for c in ("llm_only", "rag")
     ]
     args = ["analyze", *map(str, test_paths), "--out-dir", str(out)]
@@ -520,7 +534,7 @@ EVIDENCE_RECORDS = {
 }
 
 
-def _evidence_run(root: Path, sha: str) -> Path:
+def _evidence_run(root: Path, sha: str, bench: Path | None = None) -> Path:
     run_dir = root / "test__rag__m"
     run_dir.mkdir(parents=True)
     meta = {
@@ -530,6 +544,8 @@ def _evidence_run(root: Path, sha: str) -> Path:
         "split": "test",
         "condition_settings": {"retrieval": {"cards_sha256": sha}},
     }
+    if bench is not None:
+        meta["benchmark"] = _hashes(bench, "test")
     (run_dir / RUN_NAME).write_text(json.dumps(meta))
     records = []
     for q in EVIDENCE_QUESTIONS:
@@ -616,7 +632,7 @@ def test_cli_analyze_fills_evidence_on_test(
     write_benchmark(split, bench, {"seed": 0})
     rag = tmp_path / "rag"
     sha = write_cards(EVIDENCE_CARDS, rag / CARDS_NAME)["cards_sha256"]
-    run_dir = _evidence_run(tmp_path / "runs", sha)
+    run_dir = _evidence_run(tmp_path / "runs", sha, bench)
     out = tmp_path / "results"
     args = ["analyze", str(run_dir), "--out-dir", str(out), "--confirm-frozen"]
     args += ["--benchmark-dir", str(bench), "--n-boot", "100"]

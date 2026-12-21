@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from targetbench import analysis as an
 from targetbench import cli
 from targetbench import errors as er
-from targetbench.benchmark import write_benchmark
+from targetbench.benchmark import MANIFEST_NAME, sha256_file, write_benchmark
 from targetbench.eval import RECORDS_NAME, RUN_NAME, QuestionRecord
 from targetbench.questions import Question
 from targetbench.rag.cards import CARDS_NAME, write_cards
@@ -186,7 +186,30 @@ CARDS = [
 ]
 
 
-def _runs(root: Path, split: str, sha: str | None = None) -> list[Path]:
+def _complete(records: list[QuestionRecord]) -> list[QuestionRecord]:
+    """Test-split fixture: every question once, with its own template.
+
+    ``tbench errors`` checks test runs for completeness; the added answers are
+    correct, so the error counts do not change.
+    """
+    by_id = {q.id: q for q in QUESTIONS}
+    fixed = [
+        r.model_copy(update={"template": by_id[r.question_id].template})
+        for r in records
+    ]
+    done = {r.question_id for r in records}
+    condition = records[0].condition
+    extra = [
+        _record(condition, q.id, template=q.template, correct=True)
+        for q in QUESTIONS
+        if q.id not in done
+    ]
+    return fixed + extra
+
+
+def _runs(
+    root: Path, split: str, sha: str | None = None, bench: Path | None = None
+) -> list[Path]:
     llm = [
         _record("llm_only", "depmap_top_tissue-1"),
         _record("llm_only", "depmap_top_tissue-2", confidence=0.3),
@@ -210,10 +233,22 @@ def _runs(root: Path, split: str, sha: str | None = None) -> list[Path]:
         _agent_record("gwas_lead_l2g_gene-1", budget_exhausted=False),
         _record("agent", "depmap_top_tissue-1", correct=True),
     ]
-    settings = {"condition_settings": {"retrieval": {"cards_sha256": sha}}}
+    settings: dict[str, Any] = {
+        "condition_settings": {"retrieval": {"cards_sha256": sha}}
+    }
+    hashes: dict[str, Any] = {}
+    if split == "test":
+        llm, rag, agent = _complete(llm), _complete(rag), _complete(agent)
+    if bench is not None:
+        hashes["benchmark"] = {
+            "version": "v1",
+            f"{split}.jsonl": sha256_file(bench / f"{split}.jsonl"),
+            MANIFEST_NAME: sha256_file(bench / MANIFEST_NAME),
+        }
+        settings |= hashes
     return [
-        _run_dir(root, f"{split}__agent__m", agent, split=split),
-        _run_dir(root, f"{split}__llm_only__m", llm, split=split),
+        _run_dir(root, f"{split}__agent__m", agent, split=split, **hashes),
+        _run_dir(root, f"{split}__llm_only__m", llm, split=split, **hashes),
         _run_dir(root, f"{split}__rag__m", rag, split=split, **settings),
     ]
 
@@ -262,7 +297,7 @@ def test_cli_errors(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert (out / "errors__dev.md").exists() and (out / "errors__dev.csv").exists()
 
-    test = _runs(tmp_path / "runs", "test", sha)
+    test = _runs(tmp_path / "runs", "test", sha, bench)
     args = ["errors", *map(str, test), "--out-dir", str(out)]
     args += ["--benchmark-dir", str(bench), "--rag-dir", str(rag)]
     result = runner.invoke(cli.app, args)
@@ -273,7 +308,8 @@ def test_cli_errors(tmp_path: Path) -> None:
     text = (out / "errors__test.md").read_text()
     # Evidence recall filled from the recorded card ids.
     assert (
-        "| test__rag__m | 3/3 | 2 | evidence_missing 2, evidence_present_wrong 1 |"
+        # 3 wrong of 4: the test fixture answers the whole split (validation).
+        "| test__rag__m | 3/4 | 2 | evidence_missing 2, evidence_present_wrong 1 |"
         in (text)
     )
 

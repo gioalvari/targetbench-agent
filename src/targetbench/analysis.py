@@ -342,7 +342,8 @@ def load_run(run_dir: Path) -> Run:
     return Run(
         run_id=meta.get("run_id", run_dir.name),
         meta=meta,
-        records=read_records(run_dir / RECORDS_NAME),
+        # Reports read only: never cut a truncated line from the run.
+        records=read_records(run_dir / RECORDS_NAME, repair=False),
     )
 
 

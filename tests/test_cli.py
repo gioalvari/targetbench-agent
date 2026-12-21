@@ -96,8 +96,11 @@ def test_fetch_reports_manifest(
 ) -> None:
     calls: dict[str, object] = {}
 
-    def fake_fetch(config: object, raw: Path, datasets: object = None) -> Manifest:
+    def fake_fetch(
+        config: object, raw: Path, datasets: object = None, pin: object = None
+    ) -> Manifest:
         calls["datasets"] = datasets
+        calls["pin"] = pin
         entry = ManifestEntry(
             dataset="target",
             path="p",
@@ -116,6 +119,72 @@ def test_fetch_reports_manifest(
     assert result.exit_code == 0, result.output
     assert "1 files, 2.0 MB, release test" in result.output
     assert calls["datasets"] == ["target"]
+    assert calls["pin"] is None  # custom config: no default pin
+
+
+REPO_CONFIG = Path("configs/snapshot.yaml")
+
+
+def _capture(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    calls: dict[str, object] = {}
+
+    def fake_fetch(
+        config: object, raw: Path, datasets: object = None, pin: object = None
+    ) -> Manifest:
+        calls["fetch"] = pin
+        return Manifest(source="opentargets", release="x")
+
+    def fake_build(config: object, raw: Path, out: Path, pin: object = None) -> Path:
+        calls["build"] = pin
+        return out
+
+    monkeypatch.setattr(cli, "fetch_snapshot", fake_fetch)
+    monkeypatch.setattr("targetbench.store.build_store", fake_build)
+    return calls
+
+
+@pytest.mark.parametrize("spelling", [str(REPO_CONFIG), str(REPO_CONFIG.resolve())])
+def test_default_config_enforces_repo_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spelling: str
+) -> None:
+    calls = _capture(monkeypatch)
+    pin = REPO_CONFIG.resolve().parent / cli.DEFAULT_PIN_NAME
+    out = str(tmp_path / "s.duckdb")
+    for args in (["fetch", "--config", spelling], ["build-store", "--out", out]):
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+    assert calls == {"fetch": pin, "build": pin}
+
+
+def test_missing_default_pin_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _capture(monkeypatch)
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (configs / "snapshot.yaml").write_text(REPO_CONFIG.read_text())
+    monkeypatch.chdir(tmp_path)  # default config present, pin absent
+    for args in (["fetch"], ["build-store", "--out", str(tmp_path / "s.duckdb")]):
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code != 0
+        assert "snapshot pin" in result.output
+    assert calls == {}
+
+
+def test_custom_config_explicit_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config_file: Path
+) -> None:
+    calls = _capture(monkeypatch)
+    pin = tmp_path / "pin.json"
+    pin.write_text("{}")
+    out = str(tmp_path / "s.duckdb")
+    base = ["--config", str(config_file), "--pin", str(pin)]
+    assert runner.invoke(cli.app, ["fetch", *base]).exit_code == 0
+    assert runner.invoke(cli.app, ["build-store", *base, "--out", out]).exit_code == 0
+    assert calls == {"fetch": pin, "build": pin}
+    missing = ["fetch", "--config", str(config_file), "--pin", str(tmp_path / "no")]
+    result = runner.invoke(cli.app, missing)
+    assert result.exit_code != 0 and "snapshot pin" in result.output
 
 
 def test_serve_runs_stdio(monkeypatch: pytest.MonkeyPatch, store_path: Path) -> None:
