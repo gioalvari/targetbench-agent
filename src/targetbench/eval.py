@@ -50,7 +50,7 @@ from targetbench.llm import (
 )
 from targetbench.logging import get_logger
 from targetbench.paths import default_rag_dir
-from targetbench.provenance import git_state
+from targetbench.provenance import code_fingerprint, git_state
 from targetbench.questions import Question
 from targetbench.rag.diagnostics import evidence_recall
 from targetbench.rag.embed import Embedder
@@ -858,16 +858,18 @@ def evaluate_question(
     )
 
 
-def read_records(path: Path) -> list[QuestionRecord]:
+def read_records(path: Path, *, repair: bool = True) -> list[QuestionRecord]:
     """Read ``records.jsonl``, dropping a truncated last line.
 
     A run interrupted mid-write can leave a partial last line; it is cut
-    from the file so that appending resumes cleanly.
+    from the file (when ``repair``) so that appending resumes cleanly.
 
     Parameters
     ----------
     path : Path
         Records file (may not exist).
+    repair : bool, default True
+        Rewrite the file without the truncated line; ``False`` only skips it.
 
     Returns
     -------
@@ -880,7 +882,9 @@ def read_records(path: Path) -> list[QuestionRecord]:
     if raw and not raw.endswith(b"\n"):
         cut = raw.rfind(b"\n") + 1
         logger.warning("dropping truncated last record of %s", path)
-        path.write_bytes(raw[:cut])
+        if repair:
+            with path.open("r+b") as handle:
+                handle.truncate(cut)
         raw = raw[:cut]
     return [
         QuestionRecord.model_validate_json(line)
@@ -969,7 +973,7 @@ def totals(records: Sequence[QuestionRecord]) -> dict[str, Any]:
     }
 
 
-# Fields of run.json that must not change when a run is resumed.
+# Fields of run.json that must not change when a run is resumed or re-run.
 _IDENTITY = (
     "model",
     "condition",
@@ -978,6 +982,25 @@ _IDENTITY = (
     "benchmark",
     "condition_settings",
 )
+# Code identity: must also match to append records to a partial run.
+_CODE_IDENTITY = ("git_commit", "git_dirty", "code_sha256")
+# Per-invocation fields, recorded in ``history`` on each resume.
+_ATTEMPT = ("git_commit", "git_dirty", "code_sha256", "limit", "n_questions", "host")
+
+
+def _check_records(
+    records: Sequence[QuestionRecord], split_ids: set[str], path: Path
+) -> None:
+    """Reject duplicate question ids or ids that are not in the split."""
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for record in records:
+        (duplicates if record.question_id in seen else seen).add(record.question_id)
+    if duplicates:
+        raise ValueError(f"{path} has duplicate question ids: {sorted(duplicates)[:5]}")
+    foreign = sorted(seen - split_ids)
+    if foreign:
+        raise ValueError(f"{path} has question ids not in the split: {foreign[:5]}")
 
 
 def run_eval(
@@ -1031,10 +1054,11 @@ def run_eval(
     """
     if split == FROZEN_SPLIT and limit is not None:
         raise ValueError("--limit is not allowed on the frozen test split")
-    questions = select_questions(
-        load_split(split, confirm_frozen=confirm_frozen, directory=benchmark_dir),
-        limit,
+    all_questions = load_split(
+        split, confirm_frozen=confirm_frozen, directory=benchmark_dir
     )
+    questions = select_questions(all_questions, limit)
+    split_ids = {q.id for q in all_questions}
     cond = get_condition(condition, **(condition_options or {}))
     try:
         return _run(
@@ -1048,6 +1072,7 @@ def run_eval(
             runs_dir,
             benchmark_dir,
             client,
+            split_ids,
         )
     finally:
         cond.close()
@@ -1064,8 +1089,16 @@ def _run(
     runs_dir: Path,
     benchmark_dir: Path,
     client: ChatClient | None,
+    split_ids: set[str],
 ) -> Path:
-    """Body of :func:`run_eval` once the condition is built."""
+    """Body of :func:`run_eval` once the condition is built.
+
+    A finished run whose records cover every requested question is a strict
+    no-op: nothing is written and no client is built. A partial run is only
+    resumed when the model, condition, benchmark, prompt, condition settings,
+    code identity and backend all match; the initial provenance stays as it
+    was and each resume is appended to ``history``.
+    """
     run_id = run_id or default_run_id(config.id, condition, split)
     run_dir = runs_dir / run_id
     run_path, records_path = run_dir / RUN_NAME, run_dir / RECORDS_NAME
@@ -1084,6 +1117,7 @@ def _run(
         "system_prompt_sha256": sha256(cond.system_prompt.encode()).hexdigest(),
         "git_commit": commit,
         "git_dirty": dirty,
+        "code_sha256": code_fingerprint(),
         "limit": limit,
         "n_questions": len(questions),
         "host": {"platform": platform.platform(), "python": platform.python_version()},
@@ -1091,6 +1125,7 @@ def _run(
     settings = cond.settings()
     if settings:
         meta["condition_settings"] = settings
+    previous: dict[str, Any] | None = None
     if run_path.exists():
         previous = json.loads(run_path.read_text())
         changed = [k for k in _IDENTITY if previous.get(k) != meta.get(k)]
@@ -1099,24 +1134,109 @@ def _run(
                 f"{run_dir} exists with different {', '.join(changed)}; "
                 "use another --run-id"
             )
-        meta["started_at"] = previous.get("started_at")
-        meta["resumed_at"] = [*previous.get("resumed_at", []), _now()]
-    else:
-        meta["started_at"] = _now()
-    run_dir.mkdir(parents=True, exist_ok=True)
-    records = read_records(records_path)
+    elif records_path.exists():
+        raise ValueError(
+            f"{records_path} exists without {RUN_NAME}; use another --run-id"
+        )
+    records = read_records(records_path, repair=False)
+    _check_records(records, split_ids, records_path)
     done = {r.question_id for r in records}
     pending = [q for q in questions if q.id not in done]
+    if previous is not None and not pending and previous.get("finished_at"):
+        logger.info("%s: already complete, nothing to do", run_id)
+        return run_dir
+    if previous is not None:
+        code = [
+            k
+            for k in _CODE_IDENTITY
+            if k in previous and previous.get(k) != meta.get(k)
+        ]
+        if meta["git_dirty"] and "code_sha256" not in previous:
+            code.append("code_sha256")
+        if code:
+            raise ValueError(
+                f"{run_dir} was started with different code ({', '.join(code)}); "
+                "resume from the same commit or use another --run-id"
+            )
     own_client = client is None
     active = client or make_client(config)
+    try:
+        _execute(
+            active,
+            cond,
+            config,
+            split,
+            run_id,
+            run_dir,
+            questions,
+            pending,
+            records,
+            meta,
+            previous,
+        )
+    finally:
+        if own_client:
+            active.close()
+    return run_dir
+
+
+# Backend fields that vary between loads of the same build and model.
+_VOLATILE_BACKEND = frozenset({"load_s"})
+
+
+def _stable_backend(info: Any) -> Any:
+    """Backend provenance without volatile fields, as plain JSON types."""
+    data = json.loads(json.dumps(info))
+    if isinstance(data, dict):
+        return {k: v for k, v in data.items() if k not in _VOLATILE_BACKEND}
+    return data
+
+
+def _execute(
+    active: ChatClient,
+    cond: Condition,
+    config: ModelConfig,
+    split: str,
+    run_id: str,
+    run_dir: Path,
+    questions: list[Question],
+    pending: list[Question],
+    records: list[QuestionRecord],
+    meta: dict[str, Any],
+    previous: dict[str, Any] | None,
+) -> None:
+    """Check the backend, then write provenance and evaluate ``pending``."""
+    run_path, records_path = run_dir / RUN_NAME, run_dir / RECORDS_NAME
     info = getattr(active, "model_info", None)
-    meta["backend"] = info() if callable(info) else {}
+    backend = info() if callable(info) else {}
+    if previous is not None and _stable_backend(
+        previous.get("backend", {})
+    ) != _stable_backend(backend):
+        raise ValueError(
+            f"{run_dir} was started with a different backend "
+            f"({previous.get('backend')} != {backend}); use another --run-id"
+        )
+    if previous is None:
+        meta["backend"] = backend
+        meta["started_at"] = _now()
+    else:
+        attempt = {k: meta[k] for k in _ATTEMPT}
+        attempt["backend"] = backend
+        attempt["resumed_at"] = _now()
+        meta = dict(previous)
+        meta["resumed_at"] = [*previous.get("resumed_at", []), attempt["resumed_at"]]
+        meta["history"] = [*previous.get("history", []), attempt]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if records_path.exists():
+        read_records(records_path)  # cut a truncated last line before appending
 
     def save(finished: bool) -> None:
         meta["updated_at"] = _now()
         meta["finished_at"] = meta["updated_at"] if finished else None
         meta["totals"] = totals(records)
-        run_path.write_text(json.dumps(meta, indent=2) + "\n")
+        tmp = run_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(meta, indent=2) + "\n")
+        tmp.replace(run_path)
 
     save(finished=not pending)
     logger.info(
@@ -1149,6 +1269,3 @@ def _run(
         pending = []
     finally:
         save(finished=not pending)
-        if own_client:
-            active.close()
-    return run_dir
