@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>targetbench · LLM only vs RAG vs MCP agent</title>
+<meta name="description" content="Interactive view of targetbench test results: accuracy with Wilson 95% intervals, token cost per correct answer, calibration and retrieved evidence.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to results</a>
+<header class="masthead">
+  <div class="wrap">
+    <p class="eyebrow">targetbench · frozen test split · static replay of recorded runs</p>
+    <h1>Does an <em>MCP agent</em> beat a plain LLM and single-pass RAG on target-evidence questions?</h1>
+    <p class="lede">Pick a model and a question type. Every number on this page is read from the recorded results. No model runs here.</p>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <section class="controls" aria-label="Filters">
+    <fieldset class="field">
+      <legend>Model</legend>
+      <div class="seg" id="model-seg" role="radiogroup" aria-label="Model"></div>
+    </fieldset>
+    <div class="field">
+      <label for="template-select">Question type</label>
+      <select id="template-select"></select>
+    </div>
+  </section>
+
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+
+  <section aria-labelledby="acc-h" class="block">
+    <div class="block-head">
+      <h2 id="acc-h">Accuracy, with Wilson 95% interval</h2>
+      <p class="hint">Bars show accuracy. Whiskers show 95% Wilson intervals for each condition, not for the difference between conditions.</p>
+    </div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section aria-labelledby="det-h" class="block">
+    <div class="block-head">
+      <h2 id="det-h">Cost, calibration and retrieved evidence</h2>
+      <p class="hint">Lower is better for tokens per correct, Brier and ECE. Evidence is only measured for RAG.</p>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="det-h">
+      <table class="det" id="details"></table>
+    </div>
+    <dl class="gloss">
+      <div><dt>Tokens per correct</dt><dd>Prompt + completion tokens for all questions, divided by correct answers. Shown as “—” when nothing was answered correctly.</dd></div>
+      <div><dt>Brier / ECE</dt><dd>Computed on the model’s stated confidence (missing = 0.5). Lower numbers do not by themselves mean better error detection.</dd></div>
+      <div><dt>Full evidence retrieved</dt><dd>Questions where the 10 retrieved cards held <strong>all</strong> the evidence the answer needs (count out of n).</dd></div>
+      <div><dt>Mean evidence recall</dt><dd>Average <strong>share</strong> of the needed evidence found, per question. Partial retrieval counts here but not in the count above.</dd></div>
+    </dl>
+  </section>
+
+  <section aria-labelledby="grid-h" class="block">
+    <div class="block-head">
+      <h2 id="grid-h">Where the gap is, by question type</h2>
+      <p class="hint">Accuracy per question type for the selected model. Select a row to focus it above.</p>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="grid-h">
+      <table class="grid" id="grid"></table>
+    </div>
+  </section>
+
+  <section aria-labelledby="read-h" class="block reading">
+    <h2 id="read-h">How to read this</h2>
+    <ul id="insights"></ul>
+    <ul class="caveats">
+      <li>The agent did better in aggregate on these specific tasks, built from one frozen data snapshot. That is not evidence of general usefulness for drug discovery.</li>
+      <li>The comparison is with this single-pass RAG setup, not RAG in general. The same questions were used in all conditions. Use the paired tests in the analysis, not interval overlap, to assess differences.</li>
+      <li>The per-type breakdown is descriptive and post hoc, not a causal explanation. Pre-registered tests and corrections are in the analysis and errata.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <nav aria-label="Sources">
+      <a href="https://github.com/gioalvari/targetbench-agent">Repository</a>
+      <a href="../results/analysis_test.md">Pre-registered analysis (test)</a>
+      <a href="../ERRATA.md">Errata</a>
+      <a href="https://doi.org/10.5281/zenodo.25162820">DOI 10.5281/zenodo.25162820</a>
+      <a href="../replay/scores.csv">Replay scores (CSV)</a>
+    </nav>
+    <p class="oc-muted" id="meta"></p>
+  </div>
+</footer>
+
+<noscript><p class="wrap status">This page needs JavaScript to draw the results. The raw numbers are in docs/results/accuracy_by_template_test.csv.</p></noscript>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
