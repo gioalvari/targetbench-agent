@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "targetbench-agent"
-version = "0.1.0"
+version = "1.0.1"
 description = "Typed MCP tools over a frozen Open Targets snapshot and a computed-answer benchmark for drug-target discovery agents"
 readme = "README.md"
 requires-python = ">=3.11"
