@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use targetbench-agent, please cite this software."
 title: "targetbench-agent: typed MCP tools and a computed-answer benchmark for drug-target discovery agents"
-version: 1.0.1
+version: 1.1.0
 date-released: 2026-12-21
 authors:
   - family-names: Alvari
